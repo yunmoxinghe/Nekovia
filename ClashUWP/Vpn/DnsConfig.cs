@@ -136,12 +136,16 @@ namespace ClashUWP.Vpn
         // ── IPv6 相关（与 <see cref="LocalSettings"/> 的 ipv6 档同一份口径）──────
 
         /// <summary>
-        /// v6 假 IP 池的默认值，与 <see cref="LocalSettings.DefaultIpv6FakeRange"/>
-        /// <b>逐字相同</b>：池子的网络号还会被 <see cref="KernelConfig"/> 派生成
-        /// <c>tun.inet6-address</c>（网络号 +1、/126），所以这边必须是网络地址形态
-        /// （<c>::/64</c>），不能写成主机位非零的 <c>::1/64</c>。
+        /// v6 假 IP 池的默认值。★【1.0.133】不再是"与 <see cref="LocalSettings.DefaultIpv6FakeRange"/>
+        /// <b>逐字相同</b>"的两个常数 —— 那正是注释当契约的形状（改一边不会让另一边报警，
+        /// 1.0.132 在 <c>ipv6</c> 档上刚为此付过一次账，Docs/71）。现在是<b>别名</b>：
+        /// 池子的缺省只有 <see cref="LocalSettings.DefaultIpv6FakeRange"/> 一个定义处。
+        /// 池子的网络号还会被 <see cref="KernelConfig"/> 派生成 <c>tun.inet6-address</c>
+        /// （网络号 +1、/126），所以必须是网络地址形态（<c>::/64</c>），
+        /// 不能写成主机位非零的 <c>::1/64</c> —— 那是归一化职责，在
+        /// <see cref="LocalSettings.TryNormalizeV6Prefix"/> 里，不靠这里的字面量保证。
         /// </summary>
-        public const string DefaultFakeIpRange6 = "fdfe:dcba:9876::/64";
+        public const string DefaultFakeIpRange6 = LocalSettings.DefaultIpv6FakeRange;
 
         /// <summary>用户配的 v6 假 IP 池（没配就空 —— <b>不</b>替 IPv6 功能做默认）。</summary>
         public string FakeIpRange6 => Get("fake-ip-range6");

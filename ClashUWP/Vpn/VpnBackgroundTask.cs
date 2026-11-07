@@ -26,6 +26,72 @@ namespace ClashUWP.Vpn
         private const string PluginId = "ClashVpnPlugin";
 
         /// <summary>
+        /// 会话期间<b>一直攥着</b>的 deferral（只留一个，Disconnect 时 Complete）。
+        ///
+        /// 【为什么不在 finally 里 Complete —— 1.0.143.1 现场观察到的 828 形状】
+        ///   每轮死亡的顺序固定为：<c>bgtask Run 返回（deferral 已 Complete）</c>
+        ///   → 几毫秒后 <c>lifecycle Suspending</c> → 约 60ms 后 RasClient <c>20226 reason=828</c>
+        ///   → 平台立刻拉起<b>新 pid</b> 重新 Connect（旧进程再没有 <c>Resuming</c>）。
+        ///   健康会话则是每 ~25s 一轮 <c>Suspending</c> → <c>Resuming</c>（0.04~1.8s）成对出现。
+        ///   ⇒ 完成 deferral 就是允许平台挂起宿主；挂起后的唤醒是一次竞态，
+        ///   健康轮赢、死亡轮输，输的那次平台按"插件宿主没了"拆通道（828）并重启。
+        ///   官方 sample 的 <c>finally { Complete(); }</c> 成立的前提是
+        ///   <c>ProcessEventAsync</c> 一直阻塞到会话结束（sample 注释："This call is blocking and the
+        ///   background task will not complete until the platform has finished using our plug-in"），
+        ///   而本机实测它会在平台处理完<b>当前这一批</b>事件后（约 25s）就返回，
+        ///   会话却还在继续 —— 于是 deferral 提前完成，宿主自己走进了可挂起窗口。
+        ///   deferral 的官方语义本来就是"任务没做完之前别挂起/终止宿主"，
+        ///   而 VPN 插件的任务要到 <c>Disconnect</c> 才算做完 ⇒ 由一个会话级开关决定何时 Complete。
+        /// </summary>
+        private static readonly List<BackgroundTaskDeferral> HeldDeferrals = new List<BackgroundTaskDeferral>();
+
+        private static readonly object DeferralGate = new object();
+
+        /// <summary>
+        /// 一个会话只留<b>一个</b> deferral：平台能防止挂起的条件是"至少有一个未完成的任务"，
+        /// 每 25s 一次的激活若各留一个，长会话会攒出成百上千个未完成任务。返回 true
+        /// 表示这次是"持仓方"，它的 deferral 要留到 Disconnect；false 表示已有持仓，照常 Complete。
+        /// </summary>
+        private static bool HoldDeferral(BackgroundTaskDeferral deferral)
+        {
+            lock (DeferralGate)
+            {
+                if (HeldDeferrals.Count != 0) return false;
+                HeldDeferrals.Add(deferral);
+                return true;
+            }
+        }
+
+        private static void CompleteDeferral(BackgroundTaskDeferral deferral)
+        {
+            lock (DeferralGate) { HeldDeferrals.Remove(deferral); }
+            try { deferral.Complete(); }
+            catch { /* 重复 Complete 无害 */ }
+        }
+
+        /// <summary>
+        /// 会话真正结束（平台回调 <c>Disconnect</c>）时由插件调用：把这期间攥着的 deferral 全部放掉。
+        /// 幂等；没有攥着的就什么都不做。
+        /// </summary>
+        internal static void ReleaseDeferrals(string why)
+        {
+            BackgroundTaskDeferral[] pending;
+            lock (DeferralGate)
+            {
+                if (HeldDeferrals.Count == 0) return;
+                pending = HeldDeferrals.ToArray();
+                HeldDeferrals.Clear();
+            }
+
+            RollingLog.Info("bgtask", $"会话结束，释放 {pending.Length} 个后台任务 deferral（{why}）");
+            foreach (BackgroundTaskDeferral d in pending)
+            {
+                try { d.Complete(); }
+                catch { /* 重复 Complete 无害 */ }
+            }
+        }
+
+        /// <summary>
         /// sample 注释原文：
         /// <i>"It is important that on each invocation of this background task, we provide the
         /// same instance of the IVpnPlugin object to the platform. This is because the plug-in
@@ -58,6 +124,7 @@ namespace ClashUWP.Vpn
             // sample 注释："To keep the host process from being suspended or terminated
             //               while the background task is running"
             BackgroundTaskDeferral deferral = taskInstance.GetDeferral();
+            bool ownsHold = HoldDeferral(deferral);
 
             // ★【1.0.49】订阅 <see cref="IBackgroundTaskInstance.Canceled"/> ——
             //   平台取消这个后台任务（系统要收进程了）时的唯一通知。
@@ -75,8 +142,7 @@ namespace ClashUWP.Vpn
             {
                 RollingLog.Warn("bgtask", "后台任务被平台取消（Canceled）——宿主进程可能被回收");
                 RollingLog.Sessions(ClashVpnPlugin.ConnectCalls, "evt=bgtask-canceled");
-                try { deferral.Complete(); }
-                catch { /* 重复 Complete 无害 */ }
+                CompleteDeferral(deferral);
             };
 
             try
@@ -126,10 +192,18 @@ namespace ClashUWP.Vpn
             }
             finally
             {
-                deferral.Complete();
+                // ★ 会话还活着 ⇒ 不 Complete（见 HeldDeferrals 的注释）：
+                //   ProcessEventAsync 可能只处理完当前这一批就返回，而 Encapsulate/Decapsulate
+                //   还会继续来 —— 这时候放手等于把宿主交出去给平台挂起。
+                if (!ownsHold || !ClashVpnPlugin.SessionLive)
+                {
+                    CompleteDeferral(deferral);
+                }
             }
 
-            RollingLog.Info("bgtask", "Run 返回（deferral 已 Complete，会话由 ProcessEventAsync 继续驱动）");
+            RollingLog.Info("bgtask", ownsHold && ClashVpnPlugin.SessionLive
+                ? "Run 返回（会话仍在：deferral 保持到 Disconnect）"
+                : "Run 返回（deferral 已 Complete，会话由 ProcessEventAsync 继续驱动）");
         }
     }
 }

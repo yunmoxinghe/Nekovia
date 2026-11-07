@@ -48,6 +48,19 @@ namespace ClashUWP.Backend
         /// </summary>
         internal static async Task<string> ConnectAsync(string? subId = null)
         {
+            // ★★【1.0.138.8 · G9 验收现场抓到的真缺陷】归一之前必须先现读一次 settings.txt。
+            //   21:16:37 装机实测：CLI 下发 `connect <subId>` 时 appservice **新起了一个进程**
+            //   （pid=19424，与界面上活着的 11496 不是同一个），而 <c>AppSettings.LoadAsync()</c>
+            //   挂在装配那条 <c>_ = MaybeRunProbesAsync()</c> 异步支线上 —— 命令在 .833 到达，
+            //   那个进程里连一行 <c>appsettings</c> 都还没落，于是 <see cref="AppSettings.PanelMultiEntry"/>
+            //   读到的是<b>默认值 false</b> ⇒ 订阅 id 被静默归零、拨到基础 profile 上
+            //   （那条恰好是被平台封住的僵尸条目）⇒ 回话 <c>AlreadyConnected</c>，
+            //   看上去像"这台机器被平台封了"，实际是我们自己拨错了条目。
+            //   判据口径：拨号用哪个条目必须由<b>当前文件</b>决定，不能由"命令比异步支线快"决定。
+            //   LoadAsync 是"局部算完整体落盘"（1.0.119），重复调无害；按钮那两条路径本来就早已加载，
+            //   多读一次文件的代价换"三条路径同一个读数"。
+            await AppSettings.LoadAsync();
+
             // ★【1.0.117】panelMultiEntry=0 时一律连基础 profile（面板可见的那条）。
             //   切换三步式的"再重连"也走这里，必须遵循同一条规则，
             //   否则隧道连在隐藏条目上、面板永远 Disconnected。

@@ -63,7 +63,7 @@ namespace ClashUWP.Backend
         /// </summary>
         internal static async Task RunDatafaceProbeOnceAsync()
         {
-            const string probeName = "ClashUWP-Dataface";
+            const string probeName = SessionVocabulary.DatafaceName;
 
             try
             {
@@ -86,6 +86,22 @@ namespace ClashUWP.Backend
                     return;
                 }
 
+                // ★★【1.0.140 · Docs/82 §三.2】上面那一支用的 <c>FindActiveSessionAsync</c> 问的是
+                //   "<b>用户那一条会话是哪条</b>"，它按名字排除探测条目（那是对的：断开按钮不能挑中 probe）。
+                //   但探测自己是一次<b>建条目 + 拨号</b>，所以它还得过那道"台上到底有没有会话"的判据
+                //   —— 那一处从 1.0.140 起<b>算上</b> <c>ClashUWP-Probe</c>/<c>ClashUWP-Dataface</c>。
+                //   旧写法漏的就是这一段：一条陈旧的 Dataface 停在 Connecting/Connected 时，
+                //   下一轮启动探测照样 Add + ConnectProfileAsync ⇒ 在平台上叠第二条会话，
+                //   而"活动会话期间写条目"正是官方背书的坏句柄诞生条件（Docs/45 §八、Docs/51 §四）。
+                (bool probeWritable, string probeProof) = await VpnProfileSetup.ProveStoreWriteSafeAsync();
+                if (!probeWritable)
+                {
+                    sb.AppendLine($"跳过=写入闸未放行（{probeProof}）⇒ 探测不得在会话期间建条目");
+                    await LocalState.WriteTextAsync("dataface-v4.txt", sb.ToString());
+                    RollingLog.Info("probe-teardown", $"启动探测跳过：{probeProof}");
+                    return;
+                }
+
                 // ★【1.0.82 · Docs/34 §六】这条 probe 自己就是"建 + 连 + 断 + 删 + 中途枚举"的
                 //   一整串 profile 存储 RPC，且它是在应用启动阶段跑的 —— 那时前台 UI 的 3 秒轮询、
                 //   甚至健康哨兵都可能正在读同一个存储。全部改走串行层；下面每一步都是
@@ -93,15 +109,26 @@ namespace ClashUWP.Backend
 
                 // 建 probe profile。route 由插件 Connect 从 CustomConfiguration 解析成
                 // VpnRouteAssignment 下发 —— 与 selftest 的 safeConfig 同一机制。
+                //
+                // ★【1.0.136 · schema 单一来源】这段 XML 从前是**手抄的第二份 schema**
+                //   （10.7.0.2 / 1400 / 1500 三个值各抄一遍，ToXml 一改这里就悄悄漂移）。
+                //   现在走同一个生成器 <see cref="VpnPluginConfig.ToXml"/>，只把路由换成小路由。
+                //   【解析结果逐字不变】原先没写的 <dns> / <excludeRoute> / <clientIpV6> 三格，
+                //   <c>Parse</c> 本来就回落到同一组缺省 ⇒ 现在显式写出来的是**同一批值**；
+                //   变的只有 profile 里存的文本长度。
+                //   【为什么这属于 MTU 这一批】1400 在 C# 侧此前有 4 个来源（种子块、
+                //   s_lastBridgeMtu 初值、这两处 XML、VpnPluginConfig），本批收成 1 个。
+                var probeConfig = new VpnPluginConfig();
+                probeConfig.IncludeRoutes.Clear();
+                probeConfig.IncludeRoutes.Add("203.0.113.0/24");
+                probeConfig.IncludeRoutes.Add("8.8.8.8/32");
+
                 var profile = new Windows.Networking.Vpn.VpnPlugInProfile
                 {
                     ProfileName = probeName,
                     VpnPluginPackageFamilyName = Windows.ApplicationModel.Package.Current.Id.FamilyName,
                     RequireVpnClientAppUI = false,
-                    CustomConfiguration =
-                        "<clash><clientIpV4>10.7.0.2</clientIpV4><mtu>1400</mtu>" +
-                        "<maxFrame>1500</maxFrame><route>203.0.113.0/24</route>" +
-                        "<route>8.8.8.8/32</route></clash>",
+                    CustomConfiguration = probeConfig.ToXml(),
                     AlwaysOn = false,
                 };
                 profile.ServerUris.Add(new Uri("http://127.0.0.1"));

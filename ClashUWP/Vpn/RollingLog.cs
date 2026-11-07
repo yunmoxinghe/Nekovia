@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -177,6 +178,156 @@ namespace ClashUWP.Vpn
             {
                 return $"(读 {role} 日志失败 {ex.GetType().Name}: {ex.Message})";
             }
+        }
+
+        /// <summary>自由文本日志的全部行（只读当前文件，不含 .1/.2 档）。读不到回空表，绝不抛。</summary>
+        internal static string[] ReadLogLines(Role role)
+        {
+            try
+            {
+                EnsureStarted();
+                return ReadAllLines(LogPathFor(role));
+            }
+            catch { return []; }
+        }
+
+        /// <summary>会话事件流的全部行。读不到回空表，绝不抛。</summary>
+        internal static string[] ReadSessionLines()
+        {
+            try
+            {
+                EnsureStarted();
+                return ReadAllLines(Path.Combine(_dir, "dataface-sessions.txt"));
+            }
+            catch { return []; }
+        }
+
+        // ── timeline · 三份日志合并视图 ──────────────────────────────────────
+        //
+        // 【为什么要有它】调试一个"什么时候断的"问题，以前要把 app.log / plugin.log /
+        //   dataface-sessions.txt 三份按时间手工拼 —— 而这三份恰恰是同一件事的三个投影：
+        //   sessions 里有会话事件与心跳，plugin.log 里有插件进程的生命周期与收尾，
+        //   app.log 里有前台/宿主的启动与激活。828 那类"平台拆了、插件没收到 Disconnect"
+        //   的形状，只有把三份摆在同一根时间轴上才看得见（22:23:22 那条就是：
+        //   hb 还在涨 → Run 返回 → Suspending → 平台 828，中间没有任何一行 disconnect）。
+        //
+        // 【默认过滤什么】周期性、且不携带状态变化的行：
+        //   run-enter / run-instance（平台每 ~25 s 叫一次后台任务）、bgtask Run 返回、
+        //   心跳 hb（-hb 打开）、net-follow 的"指纹未变"、toast 回调。`-all` 全给。
+        //   ★ 不过滤 lifecycle：Suspending/Resuming 正是"进程被挂起与连接被拆"的
+        //     对照本，而 828 前那一拍 Suspending 是今晚唯一稳定的共现。
+        //
+        // 【口径】纯读：不碰隧道、不改 profile、不写任何文件（RollingLog 的读者路径）。
+        /// <summary>
+        /// <c>timeline [分钟] [-all] [-hb]</c> 的三份日志合并视图。
+        /// 行格式：<c>HH:mm:ss.fff [S|A|P] 原文（去掉行首时间戳）</c>。
+        /// </summary>
+        internal static string Timeline(int minutes, bool all, bool heartbeats, int maxLines)
+        {
+            try { EnsureStarted(); } catch { /* 非打包上下文也要能答 */ }
+
+            if (minutes <= 0) minutes = 30;
+            if (minutes > 1440) minutes = 1440;
+            if (maxLines <= 0) maxLines = 200;
+            if (maxLines > 800) maxLines = 800;
+
+            DateTime cutoff = DateTime.Now.AddMinutes(-minutes);
+            var rows = new List<(DateTime T, int Src, int Ord, string Tag, string Body)>(4096);
+            int total = 0, inWindow = 0;
+
+            void Add(string[] lines, int src, string tag)
+            {
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    total++;
+                    string line = lines[i];
+                    if (line.Length < 20) continue;
+                    if (!DateTime.TryParseExact(line.AsSpan(0, 19), "yyyy-MM-dd HH:mm:ss",
+                            CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime t)) continue;
+                    if (t < cutoff) continue;
+                    inWindow++;
+
+                    // 毫秒：自由文本是 "yyyy-MM-dd HH:mm:ss.fff "，sessions 没有毫秒（机器契约）。
+                    string body;
+                    if (line.Length > 23 && line[19] == '.' && line[23] == ' ')
+                    {
+                        if (int.TryParse(line.AsSpan(20, 3), out int ms)) t = t.AddMilliseconds(ms);
+                        body = line.Substring(24);
+                    }
+                    else
+                    {
+                        body = line.Substring(20).TrimStart();
+                    }
+                    rows.Add((t, src, i, tag, body));
+                }
+            }
+
+            Add(ReadSessionLines(), 0, "S");
+            Add(ReadLogLines(Role.App), 1, "A");
+            Add(ReadLogLines(Role.Plugin), 2, "P");
+
+            var kept = new List<(DateTime T, int Src, int Ord, string Tag, string Body)>(rows.Count);
+            foreach (var r in rows)
+            {
+                if (!all)
+                {
+                    if (!heartbeats && r.Body.Contains("evt=hb ", StringComparison.Ordinal)) continue;
+                    if (IsTimelineNoise(r.Body)) continue;
+                }
+                kept.Add(r);
+            }
+            kept.Sort((a, b) =>
+            {
+                int c = a.T.CompareTo(b.T);
+                if (c != 0) return c;
+                c = a.Src.CompareTo(b.Src);
+                return c != 0 ? c : a.Ord.CompareTo(b.Ord);
+            });
+
+            int cut = kept.Count > maxLines ? kept.Count - maxLines : 0;
+            var sb = new StringBuilder(96 * 1024);
+            sb.AppendLine($"--- timeline 最近 {minutes} 分钟 · S=sessions A=app P=plugin · " +
+                          $"显示 {kept.Count - cut} 行（窗口内 {inWindow} / 读入 {total}；-all 全给，-hb 带心跳）---");
+            if (cut > 0)
+                sb.AppendLine($"（早于 {kept[cut].T:HH:mm:ss} 的 {cut} 行已略去；加大分钟数或加行数看更多）");
+            if (kept.Count == 0)
+                sb.AppendLine("(窗口内没有可显示的行 —— 会话可能早已结束：加大分钟数，或 -all)");
+            for (int i = cut; i < kept.Count; i++)
+            {
+                var r = kept[i];
+                sb.AppendLine($"{r.T:HH:mm:ss.fff} [{r.Tag}] {r.Body}");
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>timeline 默认吞掉的周期行（见 <see cref="Timeline"/> 的口径）。</summary>
+        private static bool IsTimelineNoise(string body) =>
+            body.Contains("evt=run-enter", StringComparison.Ordinal) ||
+            body.Contains("evt=run-instance", StringComparison.Ordinal) ||
+            body.Contains("bgtask Run 返回", StringComparison.Ordinal) ||
+            body.Contains("bgtask 插件进程启动", StringComparison.Ordinal) ||
+            body.Contains("evt=net-follow NetworkStatusChanged", StringComparison.Ordinal) ||
+            body.Contains("toast 状态通知回调", StringComparison.Ordinal) ||
+            // 前台 3 s / 7 s 轮询读不到内核时每轮都印一行"补充信息，忽略"，
+            // 不滤掉的话它会把真正的边沿整段挤出默认行数（1.0.143 装机实测：30 分钟窗口 629 行里大半是它）。
+            body.Contains("GET /providers/proxies 失败", StringComparison.Ordinal);
+
+        private static string[] ReadAllLines(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return [];
+                var list = new List<string>(1024);
+                // FileShare.ReadWrite：写侧正在追加也要读得到（与 TailFile 同口径）。
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (var sr = new StreamReader(fs, Encoding.UTF8))
+                {
+                    string? line;
+                    while ((line = sr.ReadLine()) != null) list.Add(line);
+                }
+                return list.ToArray();
+            }
+            catch { return []; }
         }
 
         /// <summary>诊断汇总：写在哪、丢了多少、线程起没起。让"日志本身可信不可信"也有一个数。</summary>

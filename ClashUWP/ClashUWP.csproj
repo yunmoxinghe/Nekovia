@@ -78,25 +78,29 @@
 
     <!--
       ★ 签名 + 单项目 MSIX 打包（等价 VS 里「项目 → 生成/发布 → 创建应用包」写入的项）。
-      manifest 的 Publisher 现在是商店关联身份 CN=A19C62A9-…，这里指定同名商店 key
-      （Docked AI_StoreKey.pfx）完成签名。
-      ★★ 1.0.76 实测到的两件事，装机前必须知道：
-        1) 构建期真正签上去的证书<b>不是</b>这张 pfx 里的 CBDB46DF…，而是
-           A4A67B07997027F8B755CA627F0CC66E252B7771（Subject 与 Publisher 的 CN 一致，
-           本机证书库里没有这张 ⇒ `Get-AuthenticodeSignature` = UnknownError，
-           怀疑是 GenerateTemporaryStoreCertificate=True 生成的临时商店证书顶掉了 pfx）。
-        2) 已装的 1.0.75 家族 `…_4tjvwvefxrz66` 是用本机受信的 FB3309A6… 重签装出来的
-           （换签名证书 = 换包家族哈希，见 Docs/30 §5）。所以侧发流程是固定两步：
-           构建 → 按 Docs/30 用 FB3309A6… 重签 → Add-AppxPackage（PS 5.1）。
-           跳过重签会变成并排新家族，LocalState 与已注册 profile 全不继承。
+      manifest 的 Publisher 是商店关联身份 CN=A19C62A9-…，构建期**不指定任何 pfx**：
+      BuildTools.MSIX 的 _ValidateSigningCertificate 在商店档里自己生成一次性商店证书，
+      并顺手把 PackageCertificateKeyFile 清空再签（Packaging.targets:767 / :779）——
+      1.0.76 实测签上去的 A4A67B07…、1.0.143 实测 .cer 里的 CD786E9A… 都是这张临时证书，
+      也就是说那条 pfx 从来没参与过签名，只是在 AppxPackage 不为 true 的打包链
+      （命令行 Publish / GenerateAppxPackageOnBuild）里没人清空它，于是每包一次
+      警告 APPX0104（找不到文件）+ APPX0107（该证书不能签名）。
+      ★★ 被删掉的那行 PackageCertificateKeyFile 是本仓库还在 D:\fluentapps\repos\ClashUWP 时
+        从**隔壁 DockedTools 仓库**抄来的绝对路径（Docked AI_StoreKey.pfx），本机从来没有这个
+        文件；仓库搬到 C: 之后连"同一台机器"这个前提都没了。Docs/29 §B 第 3 条早就判过
+        这种绝对路径不能留在发布配置里，这次是把它落地。
+      ★ 装机前必须知道的一件事：
+        已装的 1.0.75 家族 `…_4tjvwvefxrz66` 是用本机受信的 FB3309A6… 重签装出来的
+        （换签名证书 = 换包家族哈希，见 Docs/30 §5）。所以侧发流程是固定两步：
+        构建 → 按 Docs/30 用 FB3309A6… 重签 → Add-AppxPackage（PS 5.1）。
+        跳过重签会变成并排新家族，LocalState 与已注册 profile 全不继承。
       ★ AOT 打包两个坑（已用下方 IncludePublishItemsOutputGroup=true 一并解决）：
         1) BuildTools.MSIX 只会在 GenerateAppxPackageOnBuild=true 时自动收集 AOT
            发布产物；走 PublishAppxPackage 路线必须显式开 IncludePublishItemsOutputGroup，
            否则包内装的是 CoreCLR 构建产物而非 AOT 原生产物。
         2) 开了 IncludePublishItemsOutputGroup 后，ClashUWP.exe 入口桩由发布产物
            （ResolvedFileToPublish）正确提供，无需再手工补 apphost。 -->
-    <AppxPackageSigningEnabled>true</AppxPackageSigningEnabled>
-    <PackageCertificateKeyFile>D:\fluentapps\repos\DockedTools\DockedTools\Docked AI_StoreKey.pfx</PackageCertificateKeyFile>
+    <AppxPackageSigningEnabled>True</AppxPackageSigningEnabled>
     <!-- 让 `msbuild -t:Publish`（走 pubxml 的 RID/SelfContained 出 AOT 产物）之后
          追加生成签名 MSIX。等价 VS「创建应用包」在 Publish 阶段产出包。 -->
     <PublishAppxPackage>true</PublishAppxPackage>
@@ -164,9 +168,7 @@
          CsWinRTIncludeHostDlls 注入的 winmd / pri / transitive .targets 三个 Content 项
          只该用于 nupkg 打包，不该参与 msix。）
   -->
-  <Target Name="ClashUwpDropAuthoringPackagingArtifacts"
-          AfterTargets="CsWinRTIncludeHostDlls;GetPackagingOutputs"
-          BeforeTargets="_ComputeAppxPackagePayload">
+  <Target Name="ClashUwpDropAuthoringPackagingArtifacts" AfterTargets="CsWinRTIncludeHostDlls;GetPackagingOutputs" BeforeTargets="_ComputeAppxPackagePayload">
     <ItemGroup>
       <Content Remove="$(TargetDir)$(AssemblyName).winmd" />
       <Content Remove="$(ProjectPriFullPath)" />
@@ -177,6 +179,85 @@
       <PackagingOutputs Remove="$(TargetDir)$(AssemblyName).winmd" />
     </ItemGroup>
   </Target>
+
+  <!--
+    ★★【1.0.148】error MSB4036「未找到 WinAppSdkSignAppxPackageBundle 任务」
+      —— 占掉 VS 给 UseUwp 工程兜底的 MSIX targets 版本号。
+
+    【报错那一行的形状（本机文件一手）】
+      1.7.20250806.1 的 Packaging.targets :2326 调用 <WinAppSdkSignAppxPackageBundle>，
+      而同文件 :58 只声明了 ...Crypto.WinAppSdkSignAppxPackage，全文件没有任何 Bundle 版
+      签名任务的 UsingTask ⇒ 该元素一旦被执行就是 MSB4036，跟本工程代码无关。
+      微软后来把这行拼写改回正确任务名：本机缓存实测 1.7.251221100 / 1.7.260930100 里
+      WinAppSdkSignAppxPackageBundle 出现 0 次，资源包签名改成调用 WinAppSdkSignAppxPackage。
+      上游单 microsoft/WindowsAppSDK#5820（maintainer 记修在 1.7.251221100）
+      + 重复单 microsoft-ui-xaml#10793 / #10683。
+
+    【什么条件才走到这一行（读 targets 判据，非猜）】
+      :2326 在 _CreateUploadResourcePackages（:2303）里，该 target 要求
+        BuildAppxUploadPackageForUap == 'true' 且 AppxBundleResourcePacksProducingPlatform == PackageArchitecture；
+      前者由 UapAppxPackageBuildMode 决定：StoreOnly / CI / StoreAndSideload → true（:321-327），
+      SideloadOnly → false（:311-317），命令行未显式设 BuildMode 时 :1580-1586 也默认关掉。
+      .csproj.user 当前是 StoreOnly ⇒ 正好落在 true 那一支。
+      资源包那半：上游 #5820 的实测复现步骤是"清单里加 scale-100 缩放资产即复现、删掉即好"，
+      与 :2326 逐字批处理 _AppxUploadBundleResourceFileMaps 的形状一致。
+      ★ 还有一格没钉死：本工程 :103 是 AppxPackageSigningEnabled=False，而 :2326 的元素条件
+        正是 '== true'，命令行构建理应跳过该元素；哥哥报的条目写的是「错误(活动)」，那是 VS
+        项目系统求值期的错误列表，不等于 MSBuild 真执行到了这里。到底是"只挂在活动列表"
+        还是"真阻断商店档打包"，要在 VS 里跑一次 StoreOnly 才钉得死 —— 换版两种情形都消。
+
+    【为什么版本号会被钉在 1.7.20250806.1】
+      VS 的 Microsoft.Windows.UI.Xaml.CSharp.ModernNET.Targets :302 把
+      MicrosoftWindowsSDKBuildToolsMSIXPackageVersion 兜底成 1.7.20250806.1，
+      :343 再以 IncludeAssets=build / PrivateAssets=all 的隐式 PackageReference 注入。
+      :302 带 Condition=='""'，所以工程侧先赋值就能顶掉它 —— 下面就是这个赋值。
+      ★ 注意这条链和 WindowsAppSDK 无关：本工程 obj\project.assets.json 里根本没有
+        Microsoft.WindowsAppSDK，不存在"SDK 传递依赖要求更新版"这回事。
+
+    【为什么选 1.7.260930100 而不是刚修拼写的 1.7.251221100】
+      251221100 只修拼写；_GenerateAppxUploadSymbolPackage 仍然没有
+      DependsOnTargets=_EnsurePdbCmfExeFullPath（本机实测 251221100 无、260930100 有），
+      也就是下面 MSB4044 兜底所治的那个洞还在。260930100 一并修，且本机 NuGet 缓存里
+      nupkg + tools/net6.0 + tools/net472 任务 DLL 齐全，无网也能还原。
+
+    【不做的事】
+      不改 .csproj.user 的 StoreOnly（商店档要 .msixupload，绕开 upload 管线是躲不是修）；
+      不手改 NuGet 缓存里那份 targets（污染全机其它工程 + 下次还原即失效的偏方）；
+      不删 Package.appxmanifest 里的 scale-* 资产（上游有人这么"解决"，代价是多 DPI 图标）。
+
+    【换版前的扫描】把该版 targets 的 UsingTask 声明与全部 WinAppSdk* 调用对过：
+      1.7.20250806.1 真正未声明的任务调用只有 :2326 这一处，两个新版 0 处
+      （WinAppSdkWin32Manifest 是 ItemGroup 里的项名，不是任务，三个版本都有，属误报）。
+
+    ★ 未编译验证：本批只做了读文件 + 离线版本比对 + restore。MSIX 全链
+      （bundle / symbol package / msixupload）要哥哥在 VS 里实测一次「创建应用包」StoreOnly 档。
+  -->
+  <PropertyGroup>
+    <MicrosoftWindowsSDKBuildToolsMSIXPackageVersion>1.7.260930100</MicrosoftWindowsSDKBuildToolsMSIXPackageVersion>
+    <PackageCertificateKeyFile>ClashUWP_TemporaryKey.pfx</PackageCertificateKeyFile>
+  </PropertyGroup>
+
+  <!--
+    ★ 打应用包时的 error MSB4044（WinAppSdkGenerateAppxSymbolPackage 的必需参数
+      MsPdbCmfExeFullpath 未赋值，BuildTools.MSIX 1.7.20250806.1 的 Packaging.targets:3080）兜底。
+
+      根因在那一版 targets 本身，不在本工程：
+        _GenerateAppxUploadSymbolPackage（:3067）不给这个参数兜底，只从
+        $(PdbCmfx64ExeFullPath) / $(PdbCmfx86ExeFullPath) 抄值，而这两个属性只在
+        _EnsurePdbCmfExeFullPath（:2986）里算。调它的链有两条，只有一条排了 ensure：
+          GenerateMsixPackageDependsOn :481  ensure 在符号目标之前 ⇒ 正常；
+          _CreateAppxBundlePlatformSpecificArtifactsDependsOn :1763  只列符号目标 ⇒ 参数为空。
+      微软在 1.7.260930100 里给这个目标补了 DependsOnTargets=_EnsurePdbCmfExeFullPath。
+      那一版还顺手换掉了 :3039 自相矛盾的判据（条件写 Exists($(MsPdbCmfExeFullpath))，
+      而这个属性正是它自己 DependsOn 的 ensure 才设的，条件先于 DependsOn 求值 ⇒ 恒假）。
+      ★【1.0.148 口径更新】上面那段版本覆盖已经把工具链顶到 1.7.260930100，
+        这条兜底从"必需"降级成"保险"，**保留不删**：谁把
+        MicrosoftWindowsSDKBuildToolsMSIXPackageVersion 改回 VS 默认，它立刻又是必需的。
+      ★ 原来"已知救不回的一半"（bundle 链上 :3039 那个 sideload .appxsym 静默不出）
+        按新版判据应当随换版恢复 —— 本批没上机验过，属推断，要看 VS 那次打包的产物清单才钉得死。
+      这里不写死 mspdbcmf.exe 路径，用的是包自带的 _EnsurePdbCmfExeFullPath。
+  -->
+  <Target Name="ClashUwpEnsurePdbCmfExeFullPath" BeforeTargets="_GenerateAppxUploadSymbolPackage" DependsOnTargets="_EnsurePdbCmfExeFullPath" />
 
   <!--
     ★ 路线 A 数据面：Go c-shared 原生 DLL（Tools\mihomo-bridge 编译产物）。

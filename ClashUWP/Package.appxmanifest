@@ -44,8 +44,8 @@
 
   <Identity
     Name="8B8CC4F4.ClashUWP"
-    Publisher="CN=A19C62A9-1AA6-44AB-9F57-2DE6C380D9C9"
-    Version="1.0.132.0" />
+    Publisher="CN=gold"
+    Version="1.0.150.0" />
 
   <mp:PhoneIdentity PhoneProductId="e5bd739e-05a5-4a61-a7ab-2b5d1da1de4e" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
@@ -161,7 +161,13 @@
         Square44x44Logo="Assets\Square44x44Logo.png"
         Description="ClashUWP"
         BackgroundColor="transparent">
-        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png"/>
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" ShortName="clash" Square71x71Logo="Assets\SmallTile.png" Square310x310Logo="Assets\LargeTile.png">
+          <uap:ShowNameOnTiles>
+            <uap:ShowOn Tile="square150x150Logo"/>
+            <uap:ShowOn Tile="wide310x150Logo"/>
+            <uap:ShowOn Tile="square310x310Logo"/>
+          </uap:ShowNameOnTiles>
+        </uap:DefaultTile >
         <uap:SplashScreen Image="Assets\SplashScreen.png" />
       </uap:VisualElements>
       <Extensions>

@@ -22,7 +22,13 @@ namespace ClashUWP.Backend
     ///   controller / conf / groups / logs /
     ///   select &lt;组名&gt; &lt;节点名&gt; / bind &lt;网卡名|-&gt; / mode &lt;rule|global|direct&gt; /
     ///   delay [节点名] / connections [kill &lt;id&gt;|kill-all] /
-    ///   logtail [app|plugin|sessions] [行数]
+    ///   logtail [app|plugin|sessions] [行数] /
+    ///   timeline [分钟] [行数] [-all] [-hb] /
+    ///   ★【1.0.142 · Docs/86】appsplit / appsplit-add / appsplit-del / appsplit-clear /
+    ///   ipv6 [0|1|2] / dns / dns-set / dns-del / dns-clear
+    ///   ★【1.0.143 · Docs/87】timeline 把 app.log / plugin.log / dataface-sessions.txt
+    ///     按同一根时间轴合并 —— 828 那条链（平台 20226 → 进程 Suspend → 新 pid 重拨）
+    ///     横跨两个汇，分开读永远拼不出先后。
     ///
     /// ★ 命令语义与写它的纪律：凡是 connect / disconnect / recreate / probe
     ///   这类会碰隧道或改 profile 的，外部不明确指定一条就不写。
@@ -127,9 +133,47 @@ namespace ClashUWP.Backend
                     //   kill-all：清空所有连接（DELETE /connections）。
                     //   不碰隧道也不改 profile，纯 REST 干预通道。
                     return await MihomoController.RunConnectionsAsync(arg);
+                case "appsplit-probe":
+                    // ★ G9 验收通道 ①：只读复刻内核找进程的三步 Win32 调用。
+                    //   不发请求、不改配置、不碰隧道；失败只回一段文字。
+                    return await ProcessLookupProbe.RunAsync();
+                case "appsplit":
+                    // ★ G9 验收通道 ②：读当前 LocalState 名单实际解析成了几条 mihomo 规则，
+                    //   并带上上一条会话的两格现场（注入 + 插件宿主归因探针）。
+                    //   纯读文件，不写名单、不拨号。
+                    return await RunAppSplitStatusAsync();
+                // ──【1.0.142 · Docs/86】以下八臂把三处「只有 UI 一个入口」的设置面接进命令表：
+                //   IPv6 档位 / DNS 覆盖 / 应用分流名单。级别一律 state ——
+                //   逐条核对过：只落 LocalState 的文本文件（IPv6 还多改两份内存现值），
+                //   不建/删系统 VPN profile、不拨号、不断线（对比 connect/disconnect/recreate/subuse）。
+                //   ★ 都不自动热重载：改完要显式发 reload（或断开再连）才影响正在跑的内核，
+                //     这句话在每条写命令的返回原文里（见 SettingsReloadTail）。
+                //   ★ 匹配一律"整词或词+空格"，不进 StartsWith 前缀族 ⇒ 名字多打字母只是未知命令。
+                case var c when c == "ipv6" || c.StartsWith("ipv6 "):
+                    // 不带参 = 读档位；带参 = 写档位（走 ProfileGate 那个唯一写入口）。
+                    return await RunIpv6ArmAsync(arg);
+                case "dns":
+                    return await RunDnsStatusAsync();
+                case var c when c == "dns-set" || c.StartsWith("dns-set "):
+                    return await RunDnsSetAsync(arg);
+                case var c when c == "dns-del" || c.StartsWith("dns-del "):
+                    return await RunDnsDelAsync(arg);
+                case "dns-clear":
+                    return await RunDnsClearAsync();
+                case var c when c == "appsplit-add" || c.StartsWith("appsplit-add "):
+                    return await RunAppSplitAddAsync(arg);
+                case var c when c == "appsplit-del" || c.StartsWith("appsplit-del "):
+                    return await RunAppSplitDelAsync(arg);
+                case "appsplit-clear":
+                    return await RunAppSplitClearAsync();
                 case var c when c.StartsWith("logtail"):
                     // ★ logtail：读滚动日志尾部。纯读，不碰隧道也不改 profile。
                     return RunLogTail(arg);
+                // ★ 注意：本 switch 匹配的 `cmd` 是<b>整行原文</b>（含参数），
+                //   所以带参命令一律写成 "整词 或 整词+空格" 族（与 ipv6 同形）。
+                case var c when c == "timeline" || c.StartsWith("timeline "):
+                    // ★【1.0.143】三份日志合并视图。纯读：只按时间戳重排、不改任何文件。
+                    return RunTimeline(arg);
                 case "sub" or "subscription":
                     // ★ sub：读 LocalState\config.yaml 的元信息（节点/规则/组/协议）。
                     //   纯读：不碰隧道、不重装包、不改订阅原文。
@@ -202,7 +246,7 @@ namespace ClashUWP.Backend
                         arg.Length > 0 ? arg : DefaultKernelConfigPath());
                 default:
                     RollingLog.Warn("cmd-unknown", cmd);
-                    return $"未知命令: {cmd}（支持 status/connect [订阅id]/disconnect/recreate/probe/controller/conf/groups/profiles/logs/sub/sublist/subfetch <URL>/subupdate/subuse <id>/subdel <id>/select <组名> <节点名>/bind <网卡名|->/mode <rule|global|direct>/delay [节点名]/connections [kill <id>|kill-all]/logtail [app|plugin|sessions] [行数]/reload [配置绝对路径]；★ 已无 watchdog-off）";
+                    return $"未知命令: {cmd}（支持 status/connect [订阅id]/disconnect/recreate/probe/controller/conf/groups/profiles/logs/sub/sublist/subfetch <URL>/subupdate/subuse <id>/subdel <id>/select <组名> <节点名>/bind <网卡名|->/mode <rule|global|direct>/delay [节点名]/connections [kill <id>|kill-all]/logtail [app|plugin|sessions] [行数]/timeline [分钟] [行数] [-all] [-hb]/reload [配置绝对路径]/appsplit/appsplit-probe/appsplit-add <name|path> <标识> [DIRECT|REJECT]/appsplit-del <标识>/appsplit-clear/ipv6 [0|1|2]/dns/dns-set <key> <value>/dns-del <key>/dns-clear；★ 已无 watchdog-off）";
             }
         }
 
@@ -273,6 +317,401 @@ namespace ClashUWP.Backend
         }
 
         /// <summary>
+        /// 当前应用分流名单的只读快照：文件解析了几条、生成哪些内核规则、畸形几行，
+        /// ★ 再加上<b>上一条会话</b>的两格现场（注入结果 + 插件宿主自己的归因探针）。
+        /// 【为什么两格都要】前者回答"那几行进没进内核配置"，后者回答
+        ///   "内核在那颗进程里认得出这是哪个应用吗" —— 这条功能最坏的形态是
+        ///   "配置对了、规则也注入了、却永远不命中且不报错"，只看第一格会把这种形态读成绿灯。
+        /// 【为什么不回答"正在跑的内核 reload 了没有"】那是 <c>conf</c>/<c>connections</c> 的活，
+        ///   这里只读文件，不发 REST、不碰隧道。
+        /// </summary>
+        private static async Task<string> RunAppSplitStatusAsync()
+        {
+            AppSplitStore.View view = await AppSplitStore.LoadAsync();
+            AppSplit split = view.Split;
+            string probe = await AppSplitStore.PluginProbeAsync();
+            var sb = new System.Text.StringBuilder();
+            sb.Append($"名单条目={split.Rules.Count} 畸形={split.Rejected.Count}");
+            if (split.IsEmpty)
+                sb.Append("（空名单：下次连接不改 rules）");
+
+            if (!split.IsEmpty)
+            {
+                sb.AppendLine();
+                sb.AppendLine("mihomo 规则（订阅 rules 块最前，首条命中即停）:");
+                foreach (string rule in split.ToMihomoRules())
+                    sb.AppendLine("  " + rule);
+
+                foreach (string reason in split.Rejected)
+                    sb.AppendLine("  畸形: " + reason);
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("上一条会话现场（dataface-plugin.txt，插件在每次连接时写）:");
+            sb.AppendLine("  注入=" + view.LastInjection);
+            sb.AppendLine("  插件宿主归因探针=" + probe);
+
+            return sb.ToString().TrimEnd();
+        }
+
+        // ═════════════════════════════════════════════════════════════════════
+        // 【1.0.142 · Docs/86】写侧三族：IPv6 档位 / DNS 覆盖 / 应用分流名单
+        //
+        // 三条共同的纪律（每条命令都照这三条写，逐条的理由在各自注释里）：
+        //   ① 判定只经各自的权威模型（ParseIpv6Arm / DnsConfig.Validate / AppSplit.Parse），
+        //      本文件不重写一套 kind/字符/区间校验 —— 两份真值表早晚漂，漂了 CLI 会拦掉合法命令
+        //      （口径同 ClashUWP.Cli\CommandCatalog.cs 顶部那段）。
+        //   ② 拒绝时说"未写入"，并且真的什么都不写。不把越界值悄悄归一成默认档再落盘。
+        //   ③ 写完不自动热重载：正在跑的隧道/内核配置不是设置项的权限（同 ProfileGate
+        //      "改档不顺带重连"那条），但必须把"怎么让它生效"随原文一起给出去。
+        // ═════════════════════════════════════════════════════════════════════
+
+        /// <summary>
+        /// 写命令统一挂在返回原文末尾的那句生效说明。
+        /// 【为什么单独一个常量】<see cref="DnsConfigStore.SaveAsync"/> 与
+        ///   <see cref="AppSplitStore.SaveAsync"/> 各自的返回里已经写了"断开再连或热重载都生效"，
+        ///   界面上那句是给用户看的；命令行侧的等价动作有个名字叫 <c>reload</c>，
+        ///   这里只补这一层指路，不复述它们已经说过的那半句（两处各写一遍就是漂）。
+        /// </summary>
+        private const string SettingsReloadTail =
+            "\n★ 本命令不自动热重载：要换掉正在跑的内核配置，显式发一次 reload；" +
+            "不发就等下一次连接自然生效。";
+
+        /// <summary>
+        /// <c>ipv6</c> / <c>ipv6 &lt;0|1|2&gt;</c> —— 隧道 IPv6 处理档位的读与写。
+        ///
+        /// 【为什么档位的"现在是多少"要读文件而不是读内存】三个读者各有各的读数时刻：
+        ///   插件每次 <c>Connect</c> 现读 <c>settings.txt</c>、热重载在
+        ///   <see cref="SubscriptionReload.RegenerateEffectiveFile"/> 里先 <c>LocalSettings.Load()</c>
+        ///   再取档位、前台按钮只决定界面画哪一枚亮。所以磁盘那一行才是权威，
+        ///   内存那份一起报出来，两个数不一致时人才能在命令输出里看见（不猜）。
+        /// 【为什么越界当场拒而不归一】<see cref="AppSettings.NormalizeIpv6Arm"/> 把越界值压成
+        ///   默认档，那是<b>读侧</b>的保守口径（对照官方"没人表过态就取权威默认"，
+        ///   见 <see cref="LocalSettings.ParseIpv6Arm"/>）。写侧照它做，等于把"ipv6 7"悄悄写成 2 ——
+        ///   命令方以为改了档，实际改的是另一档。所以这里只接区间内的整数，其余原文拒绝。
+        /// 【生效边界】写只落文件 + 改两份现值，<b>不碰隧道</b>：隧道的 v6 地址与 include 路由
+        ///   在 <c>StartWithTrafficFilter</c> 时一次定死 ⇒ 要断开再连才换；reload 只换内核配置那一半。
+        ///   这句由 <see cref="ProfileGate"/> 与 <see cref="AppSettings"/> 的注释背书，不是新口径。
+        /// </summary>
+        private static async Task<string> RunIpv6ArmAsync(string arg)
+        {
+            string want = arg.Trim();
+            if (want.Length == 0)
+                return await DescribeIpv6ArmAsync();
+
+            if (!int.TryParse(want, out int arm))
+                return $"未写入：ipv6 的参数要 {LocalSettings.Ipv6ArmMin}..{LocalSettings.Ipv6ArmMax} 之间的整数，" +
+                       $"收到的是“{want}”。\n" + await DescribeIpv6ArmAsync();
+
+            if (arm < LocalSettings.Ipv6ArmMin || arm > LocalSettings.Ipv6ArmMax)
+                return $"未写入：档位只在 {LocalSettings.Ipv6ArmMin}..{LocalSettings.Ipv6ArmMax}，「{arm}」不收 —— " +
+                       $"读侧对越界值一律回落默认档 {LocalSettings.Ipv6ArmDefault}，" +
+                       "写侧照那个口径落盘等于悄悄改了另一档。\n" + await DescribeIpv6ArmAsync();
+
+            await ProfileGate.SetIpv6ArmAsync(arm);
+            return $"已写 ipv6={arm}（{LocalSettings.Ipv6ArmShort(arm)}）：settings.txt 追加一行，" +
+                   "前台与插件侧两份现值同时改；本命令不碰隧道、不重连。\n" +
+                   await DescribeIpv6ArmAsync() +
+                   "\n★ 换隧道的 v6 地址与路由要断开再连（reload 只换内核配置那一半）。";
+        }
+
+        /// <summary>
+        /// 档位的只读原文：<c>ipv6</c> 的本体，也是每次写完之后的回显。
+        /// 【三档那几行是从哪来的】压缩自 <see cref="LocalSettings.Ipv6"/> 的注释（判据本体在那里，
+        ///   含 Docs/70 §三 的实测泄漏记录）；短名走 <see cref="LocalSettings.Ipv6ArmShort"/>，
+        ///   与界面按钮同一个来源。这里不另起一套档位语义。
+        /// </summary>
+        private static async Task<string> DescribeIpv6ArmAsync()
+        {
+            System.Collections.Generic.Dictionary<string, string> map = await ReadSettingsMapAsync();
+            bool hasKey = map.TryGetValue(LocalSettings.Ipv6Key, out string? rawKey);
+            // ★ 读数只经这一个函数：与插件 Load() 同一个口径，越界由它自己出声并回落。
+            int disk = LocalSettings.ParseIpv6Arm(map);
+
+            var sb = new System.Text.StringBuilder();
+            sb.Append($"档位={disk}（{LocalSettings.Ipv6ArmShort(disk)}） ")
+              .Append(hasKey ? $"settings.txt: {LocalSettings.Ipv6Key}={rawKey}"
+                             : $"settings.txt 无 {LocalSettings.Ipv6Key} 键 ⇒ 取权威默认 {LocalSettings.Ipv6ArmDefault}")
+              .AppendLine($"  前台按钮现值={AppSettings.Ipv6Arm}");
+            sb.AppendLine("  0=不动（IPv6 完全不进隧道；在有全局 v6 的网络上 v6 出站绕过代理与规则 = 泄漏档）");
+            sb.AppendLine("  1=堵泄漏（隧道给 ULA v6 + 下发 2000::/3，内核 dns.ipv6 强制 false；v6 字面量节点拨不动）");
+            sb.AppendLine("  2=全链路（顶层 ipv6: true + tun.inet6-address + dns.ipv6: true + fake-ip-range6 假 IP 池并入 include；默认档）");
+            sb.Append("  生效边界：隧道的 v6 地址与 include 路由在 StartWithTrafficFilter 时一次定死 ⇒ 改档要断开再连；" +
+                      "reload 会先 LocalSettings.Load() 现读磁盘，只换内核配置那一半。");
+            if (disk != AppSettings.Ipv6Arm)
+                sb.Append($"\n★ 磁盘档位({disk})与前台内存现值({AppSettings.Ipv6Arm})不一致：界面按钮亮的是内存那份，" +
+                          "隧道与热重载吃的都是磁盘那份。多半是启动之后有人手改过 settings.txt —— " +
+                          $"发一次 ipv6 {disk} 就能把两边对齐（写的值与磁盘相同，只等于把内存现值钉回磁盘口径）。");
+            return sb.ToString().TrimEnd();
+        }
+
+        /// <summary>
+        /// <c>dns</c> —— 读 <c>dns-config.txt</c>：几项会被应用、几行被拒、上一条会话实际覆盖了什么、
+        /// 总闸开没开，外加白名单键。纯读，不发 REST、不碰隧道。
+        /// 【为什么把总闸也报出来】<c>settings.txt: dnsConfig=0</c> 时整个文件不读，
+        ///   此时"配了没生效"是<b>设计行为</b>而不是故障；不报这一格，读命令的人会拿一份正确的
+        ///   覆盖清单去查一个被闸掐死的开关。
+        /// </summary>
+        private static async Task<string> RunDnsStatusAsync()
+        {
+            DnsConfigStore.View view = await DnsConfigStore.LoadAsync();
+            DnsConfig cfg = view.Parsed;
+            System.Collections.Generic.Dictionary<string, string> map = await ReadSettingsMapAsync();
+            bool gate = SettingsParse.Bool(map, LocalSettings.DnsConfigKey,
+                LocalSettings.DefaultDnsConfigEnabled, null);
+            string? gateRaw = map.TryGetValue(LocalSettings.DnsConfigKey, out string? g) ? g : null;
+
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine($"dns-config.txt：有效={cfg.Entries.Count} 项 被拒={cfg.Rejected.Count} 行  " +
+                          $"总闸 {LocalSettings.DnsConfigKey}={(gate ? 1 : 0)}" +
+                          (gateRaw == null ? "（键缺失=默认开）" : $"（settings.txt: {LocalSettings.DnsConfigKey}={gateRaw}）"));
+            sb.AppendLine("  现值：" + cfg.Describe());
+            foreach (DnsEntry e in cfg.Entries)
+                sb.AppendLine($"    {e.Key} = {e.Value}");
+            foreach (string r in cfg.Rejected)
+                sb.AppendLine("    被拒: " + r);
+            sb.AppendLine("  上一条会话实际覆盖（dataface-plugin.txt 的 Dns= 行，插件每次连接时写）:");
+            sb.AppendLine("    " + view.LastSnapshot);
+            sb.Append("  白名单键：" + string.Join(", ", DnsConfig.Keys) +
+                      $"\n  写法与逐键校验的出处见 DnsConfig 类注释（对着 mihomo parseDNS 的硬性错误写）。" +
+                      $"\n  上限 {DnsConfig.MaxEntries} 行；空文件 = 不改内核配置。");
+            return sb.ToString().TrimEnd();
+        }
+
+        /// <summary>
+        /// <c>dns-set &lt;key&gt; &lt;value&gt;</c> —— 新增或替换一条 DNS 覆盖。
+        /// 值里可以带逗号（列表类键），所以参数按"第一个空格切键，其余整段算值"，
+        /// 与 <c>select</c> 那族"值里保空格"是同一句话；键会被小写归一（服务端就是这么解析的）。
+        /// 【为什么不自己判合法性】逐键校验的唯一实现是 <see cref="DnsConfig.Validate"/>，
+        ///   它的每条拒绝都对着 mihomo <c>parseDNS</c> 的硬错误；在这儿再写一套必然漂。
+        /// 【★ 整份重写】落盘走的是模型 <c>ToText()</c>：文件头部那份说明会替换掉用户手写的注释。
+        ///   这句必须出现在返回原文里 —— 看不见它就是"我没让它删我的注释"。
+        /// </summary>
+        private static async Task<string> RunDnsSetAsync(string arg)
+        {
+            string rest = arg.Trim();
+            if (rest.Length == 0)
+                return "dns-set 需要两个词：dns-set <key> <value>（例：dns-set fake-ip-ttl 300）。" +
+                       "键的白名单与逐键要求先跑一次 dns 看。";
+            int sp = rest.IndexOf(' ');
+            string key = (sp < 0 ? rest : rest.Substring(0, sp)).Trim().ToLowerInvariant();
+            string value = sp < 0 ? "" : rest.Substring(sp + 1).Trim();
+            if (value.Length == 0)
+                return $"dns-set 缺值：{key} = ?（留空不是「不改」——内核会把它当显式空列表，整份配置直接失败）";
+
+            string? error = DnsConfig.Validate(key, value);
+            if (error != null)
+                return $"未写入：{key} = {value} —— {error}（白名单见 dns 那条的输出）";
+
+            DnsConfigStore.View view = await DnsConfigStore.LoadAsync();
+            DnsConfig cfg = view.Parsed;
+            int dropped = cfg.Rejected.Count;
+            int replaced = 0;
+            for (int i = cfg.Entries.Count - 1; i >= 0; i--)
+                if (cfg.Entries[i].Key == key) { cfg.Entries.RemoveAt(i); replaced++; }
+            cfg.Entries.Add(new DnsEntry { Key = key, Value = value });
+
+            return $"dns-set {key} = {value}（{(replaced > 0 ? $"替换原有 {replaced} 条同名项" : "新增")}）⇒ " +
+                   await DnsConfigStore.SaveAsync(cfg.ToText()) +
+                   RewrittenNote + DroppedRejectedNote(dropped) + SettingsReloadTail;
+        }
+
+        /// <summary>
+        /// <c>dns-del &lt;key&gt;</c> —— 删掉某一条覆盖，回到"这一项不改内核配置"。
+        /// 【为什么没有这一条就得让用户开编辑器】<see cref="RunDnsSetAsync"/> 只能新增/替换；
+        ///   删不掉的话"关掉一条覆盖"在命令行侧就无解，而这条功能恰恰最容易需要回退。
+        /// </summary>
+        private static async Task<string> RunDnsDelAsync(string arg)
+        {
+            string key = arg.Trim().ToLowerInvariant();
+            if (key.Length == 0)
+                return "dns-del 需要参数：dns-del <key>（先跑 dns 抄确切键名）。";
+
+            DnsConfigStore.View view = await DnsConfigStore.LoadAsync();
+            DnsConfig cfg = view.Parsed;
+            int dropped = cfg.Rejected.Count;
+            int removed = 0;
+            for (int i = cfg.Entries.Count - 1; i >= 0; i--)
+                if (cfg.Entries[i].Key == key) { cfg.Entries.RemoveAt(i); removed++; }
+            if (removed == 0)
+                return $"未写入：dns-config.txt 里没有「{key}」这一项（当前有效 {cfg.Entries.Count} 项，先跑 dns 看）。";
+
+            return $"dns-del 移除 {removed} 条（{key}）⇒ " + await DnsConfigStore.SaveAsync(cfg.ToText()) +
+                   RewrittenNote + DroppedRejectedNote(dropped) + SettingsReloadTail;
+        }
+
+        /// <summary>
+        /// <c>dns-clear</c> —— 清掉全部覆盖（写一份只有说明头的文件，等价于"什么都不改"）。
+        /// 【为什么本来就是空时不写文件】"存下了但没改动"和"什么都没做"是两件事，
+        ///   留一次落盘会给 dataface 侧多一条无意义的现场；这里直接回"没写文件"。
+        /// </summary>
+        private static async Task<string> RunDnsClearAsync()
+        {
+            DnsConfigStore.View view = await DnsConfigStore.LoadAsync();
+            if (view.Parsed.IsEmpty)
+                return "dns-config.txt 本来就没有有效覆盖 —— 没写文件（内核配置不会被改动）。" +
+                    (view.Parsed.Rejected.Count > 0
+                        ? $"\n（但文件里有 {view.Parsed.Rejected.Count} 行被拒的原文，原样留着没动 —— " +
+                          "要清掉它们得先让其中某行变成合法项再 dns-del，或手改文件）"
+                        : "");
+            int n = view.Parsed.Entries.Count;
+            int dropped = view.Parsed.Rejected.Count;
+            return $"dns-clear 清掉 {n} 项 ⇒ " + await DnsConfigStore.SaveAsync(new DnsConfig().ToText()) +
+                   RewrittenNote + DroppedRejectedNote(dropped) + SettingsReloadTail;
+        }
+
+        /// <summary>
+        /// 六个写命令共用的"整份重写"提示（一处措辞，六处出口）。
+        /// 【为什么必须写出来】<see cref="DnsConfigStore.SaveAsync"/> 与
+        ///   <see cref="AppSplitStore.SaveAsync"/> 都是"模型 <c>ToText()</c> → 落盘"，
+        ///   不是增量改一行 —— 文件头那份标准说明会顶掉用户手写的注释。
+        ///   界面侧一直是同一条代价（<c>AppSplitStore</c> 类注释里"改完别在界面上点保存"那句），
+        ///   但界面上看得见文件头、命令行只看得见返回原文 ⇒ 这句只能放在这里说。
+        /// </summary>
+        private const string RewrittenNote =
+            "\n★ 本命令按模型重写整份文件：文件头会换成标准说明，手写的注释不保留（条目本身逐字保留）。";
+
+        /// <summary>
+        /// 整份重写顺手删掉的"被拒原文"要单独出声（dns 三族与 appsplit 三族共用）。
+        /// 【为什么】<c>DnsConfig.ToText()</c> 与 <c>AppSplit.ToText()</c> 都只写通过校验的条目，
+        ///   所以文件里那些畸形行/白名单外的键在这次落盘后<b>消失</b>。它们本来就不会进内核配置
+        ///   ⇒ 删掉不是故障；但"我的注释和那几行脏原文没了"是读命令的人现场能发现、
+        ///   却没法从"已存 N 项"里推出的事。不说就是本批一直在治的那个形状：改动了却报得像没动。
+        /// 【为什么放在调用方而不是 SaveAsync 里】<c>AppSplitStore.SaveAsync</c> 的返回是从
+        ///   <b>重写后的回读</b>算出来的（回读必然 0 条被拒），它看不见被丢掉的那几行 ——
+        ///   只有拿到"改之前那份 view"的命令侧知道掉了多少。
+        /// </summary>
+        private static string DroppedRejectedNote(int rejectedCount) =>
+            rejectedCount <= 0
+                ? ""
+                : $"\n★ 本次重写同时删掉了文件里 {rejectedCount} 行原本就被拒的原文（它们本来也不会进内核配置）。";
+
+        /// <summary>
+        /// <c>appsplit-add &lt;name|path&gt; &lt;标识&gt; [DIRECT|REJECT]</c> —— 往名单追加一条规则。
+        ///
+        /// 【参数为什么这么切】标识可以是<b>可执行文件全路径</b>（里面就有空格，
+        ///   如 <c>C:\Program Files\Mozilla Firefox\firefox.exe</c>），所以不能按空格平分：
+        ///   第一段是 kind，<b>末尾</b>那个词只在正好等于 DIRECT/REJECT 时才当去向，
+        ///   中间整段算标识；缺省去向 = DIRECT。
+        /// 【为什么用一条一次 Parse 来验】拼成 <c>kind|标识|去向</c> 交给
+        ///   <see cref="AppSplit.Parse"/>，畸形与"去向写了组名"这类拒绝都由它给（同一个解析器，
+        ///   不会这边放行、那边落盘时被拒）。
+        /// 【为什么同名直接拒而不追加】内核按文件顺序首条命中即停 —— 同一进程两条规则里
+        ///   后一条永远不命中，静默追加等于给用户一条假规则。
+        /// </summary>
+        private static async Task<string> RunAppSplitAddAsync(string arg)
+        {
+            string rest = arg.Trim();
+            if (rest.Length == 0)
+                return "appsplit-add 需要参数：appsplit-add <name|path> <进程名或全路径> [DIRECT|REJECT]" +
+                       "（缺省去向 DIRECT）。先跑 appsplit 看现有名单与写法。";
+            int sp = rest.IndexOf(' ');
+            string kind = (sp < 0 ? rest : rest.Substring(0, sp)).Trim().ToLowerInvariant();
+            string tail = sp < 0 ? "" : rest.Substring(sp + 1).Trim();
+            if (tail.Length == 0)
+                return $"appsplit-add 缺标识：kind={kind} 后面要跟进程名（name chrome.exe）或全路径（path C:\\...\\a.exe）。";
+
+            string target = "DIRECT";
+            int lastSpace = tail.LastIndexOf(' ');
+            if (lastSpace > 0)
+            {
+                string maybe = tail.Substring(lastSpace + 1).Trim().ToUpperInvariant();
+                bool allowed = false;
+                foreach (string t in AppSplit.AllowedTargets)
+                    if (t == maybe) { allowed = true; break; }
+                if (allowed) { target = maybe; tail = tail.Substring(0, lastSpace).Trim(); }
+            }
+            if (tail.Length == 0)
+                return "appsplit-add 缺标识：去掉末尾的去向之后没剩下什么（标识里别只写 DIRECT/REJECT）。";
+            // ★ 引号在这条命令里不是转义：参数按原文取，"C:\Program Files\a.exe" 带着引号进名单
+            //   就永远匹配不上进程。AI 的直觉恰恰是"含空格就加引号"，所以这里<b>明说拒因</b>
+            //   并给出无引号的原话，而不是静默把引号吃掉（吃掉=命令方以为引号有意义）。
+            if (tail.Length >= 2 && tail[0] == '"' && tail[tail.Length - 1] == '"')
+                return $"未写入：标识两端的引号会原样进名单（本命令按原文取参数，引号不是转义字符）。" +
+                       $"去掉引号再来：appsplit-add {kind} {tail.Trim('\"')}";
+
+            AppSplit probe = AppSplit.Parse($"{kind}|{tail}|{target}");
+            if (probe.Rejected.Count > 0 || probe.Rules.Count != 1)
+                return "未写入：" + (probe.Rejected.Count > 0
+                        ? string.Join(" / ", probe.Rejected)
+                        : "这一条没能解析成规则") +
+                       "（格式 kind|标识|去向：kind 只认 name/path，标识不能含 | , ' ，去向只认 DIRECT/REJECT）";
+
+            AppSplitStore.View view = await AppSplitStore.LoadAsync();
+            foreach (AppSplitRule r in view.Split.Rules)
+                if (string.Equals(r.Identity, tail, StringComparison.OrdinalIgnoreCase))
+                    return $"未写入：名单里已有「{r.Identity}」（{r.Kind} → {r.Target}）。" +
+                           "内核按文件顺序首条命中即停，再加同进程的那条永远不会命中 —— " +
+                           $"要改去向先 appsplit-del {r.Identity} 再 add。";
+
+            foreach (AppSplitRule r in probe.Rules) view.Split.Rules.Add(r);
+            return $"appsplit-add 新增 {kind}|{tail}|{target} ⇒ " +
+                   await AppSplitStore.SaveAsync(view.Split) +
+                   RewrittenNote + DroppedRejectedNote(view.Split.Rejected.Count) + SettingsReloadTail;
+        }
+
+        /// <summary>
+        /// <c>appsplit-del &lt;标识&gt;</c> —— 按标识删掉规则（大小写不敏感：进程名在 Windows 上本来就不区分）。
+        /// 命中几条删几条 —— 同名多条正是上面 add 拒绝留下的历史文件，删的时候要能一次清干净。
+        /// </summary>
+        private static async Task<string> RunAppSplitDelAsync(string arg)
+        {
+            string want = arg.Trim();
+            if (want.Length == 0)
+                return "appsplit-del 需要参数：appsplit-del <标识>（照抄 appsplit 输出里的进程名或全路径；" +
+                       "全路径带空格时整段给出）。";
+
+            AppSplitStore.View view = await AppSplitStore.LoadAsync();
+            var keep = new System.Collections.Generic.List<AppSplitRule>();
+            int removed = 0;
+            foreach (AppSplitRule r in view.Split.Rules)
+            {
+                if (string.Equals(r.Identity, want, StringComparison.OrdinalIgnoreCase)) removed++;
+                else keep.Add(r);
+            }
+            if (removed == 0)
+                return $"未写入：名单里没有「{want}」（现有 {view.Split.Rules.Count} 条，先跑 appsplit 看确切名字）。";
+
+            var next = new AppSplit();
+            foreach (AppSplitRule r in keep) next.Rules.Add(r);
+            return $"appsplit-del 移除 {removed} 条（{want}），剩 {keep.Count} 条 ⇒ " +
+                   await AppSplitStore.SaveAsync(next) +
+                   RewrittenNote + DroppedRejectedNote(view.Split.Rejected.Count) + SettingsReloadTail;
+        }
+
+        /// <summary>
+        /// <c>appsplit-clear</c> —— 清空名单。
+        /// 【为什么把条数报出来】这条是唯一"一把抹掉用户手录内容"的命令：
+        ///   原文里留着"清掉 N 条"，误发之后才知道该从哪一份现场恢复（名单本身不进 git，
+        ///   唯一副本就是这个文件）。
+        /// </summary>
+        private static async Task<string> RunAppSplitClearAsync()
+        {
+            AppSplitStore.View view = await AppSplitStore.LoadAsync();
+            if (view.Split.IsEmpty)
+                return "名单本来就是空的 —— 没写文件（rules 块不会被改动）。" +
+                    (view.Split.Rejected.Count > 0
+                        ? $"\n（但文件里有 {view.Split.Rejected.Count} 行畸形原文，原样留着没动 —— 要清掉它们得手改文件）"
+                        : "");
+            int n = view.Split.Rules.Count;
+            int dropped = view.Split.Rejected.Count;
+            return $"appsplit-clear 清空 {n} 条 ⇒ " + await AppSplitStore.SaveAsync(new AppSplit()) +
+                   RewrittenNote + DroppedRejectedNote(dropped) + SettingsReloadTail;
+        }
+
+        /// <summary>
+        /// 读 <c>settings.txt</c> 成键值表 —— 缺文件返回<b>空表</b>，那是"全新装包什么都没配"的正常状态。
+        /// 【为什么不复用 <see cref="LocalState.ReadIfExistsAsync"/>】那个回落值是占位文案，
+        ///   直接送进解析器会长出一条假拒绝行（<see cref="AppSplitStore.LoadAsync"/> 里记过同一个坑）。
+        /// </summary>
+        private static async Task<System.Collections.Generic.Dictionary<string, string>> ReadSettingsMapAsync()
+        {
+            Windows.Storage.StorageFile? file = await LocalState.TryGetFileAsync(SettingsParse.FileName);
+            if (file == null) return SettingsParse.Empty();
+            return SettingsParse.Parse(await LocalState.ReadTextAsync(file));
+        }
+
+        /// <summary>
         /// <c>logtail [app|plugin|sessions] [行数]</c> —— 读滚动日志尾部。
         ///
         /// 【为什么要这条命令】取证以前要靠桌面端直接打开包目录里的文件，而
@@ -313,6 +752,42 @@ namespace ClashUWP.Backend
             // ★ 顺带回一句 Diag()：日志自身的健康度（丢了行就是丢了行），
             //   不然"日志里没有"会被误读成"事情没发生"。
             return $"[logtail {which} 尾部 ≤{lines} 行]\n{body}\n{RollingLog.Diag()}";
+        }
+
+        /// <summary>
+        /// <c>timeline [分钟] [行数] [-all] [-hb]</c> —— 三份日志合并到一根时间轴。
+        ///
+        /// 【为什么需要它】本轮 828 的形状横跨两个汇：会话事件（S）里有
+        ///   <c>evt=connect-begin</c> / <c>evt=disconnect</c>，插件日志（P）里有
+        ///   <c>bgtask Run 返回</c> / <c>lifecycle Suspending</c>，平台事件只能人工对表。
+        ///   分开读两个文件时"Suspend 在拆之前还是之后"完全靠猜；合并后才看得出。
+        ///
+        /// 【参数】不写 = 最近 30 分钟、最多 200 行；第一个数字=分钟（≤1440），
+        ///   第二个数字=行数（≤800）；<c>-all</c> 取消分钟窗口、<c>-hb</c> 带 10 s 心跳行。
+        ///   默认不印心跳行与四类已知噪声（run-enter / run-instance / bgtask 返回 / toast 回调），
+        ///   它们会把真正的边沿挤出行数上限。
+        ///
+        /// ★ 纯读。读之前只排空<b>本进程</b>队列（插件进程的队列叫不动，只能等它自己的批窗口）。
+        /// </summary>
+        private static string RunTimeline(string arg)
+        {
+            int minutes = 30, maxLines = 200, numbers = 0;
+            bool all = false, hb = false;
+            foreach (string tk in arg.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string t = tk.ToLowerInvariant();
+                if (t is "-all" or "--all") { all = true; continue; }
+                if (t is "-hb" or "--hb" or "-heartbeats") { hb = true; continue; }
+                if (int.TryParse(t, out int n) && n > 0)
+                {
+                    if (numbers++ == 0) minutes = Math.Min(n, 1440);
+                    else maxLines = Math.Min(n, 800);
+                }
+            }
+
+            RollingLog.Flush(150);
+            return $"[timeline 最近 {minutes} 分钟]\n" +
+                   $"{RollingLog.Timeline(minutes, all, hb, maxLines)}\n{RollingLog.Diag()}";
         }
     }
 }

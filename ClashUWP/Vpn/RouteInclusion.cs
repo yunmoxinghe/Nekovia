@@ -53,6 +53,24 @@ namespace ClashUWP.Vpn
         internal const string GlobalV6Include = "2000::/3";
 
         /// <summary>路由表的输入：全部是插件在步 4/步 5 已经算好的东西，本类不做 IO。</summary>
+        /// <param name="ExcludeLocalSubnets">
+        /// ★【1.0.138】平台位 <c>VpnRouteAssignment.ExcludeLocalSubnets</c> 要不要设成
+        /// <c>true</c>（0=不设，逐字旧行为；1=设）。
+        ///
+        /// 【为什么本类要知道这件事】它<b>不改变</b>下面算出的四个桶 —— 平台位是布尔，
+        /// 我们的列表是列表，条文语义不同（原文 <i>"the physical infrastructure network,
+        /// such as the local subnet"</i>，指<b>实际那条物理链路的网段</b>，不是
+        /// <c>192.168.0.0/16</c> 这种"整个私网空间"）。所以"设了平台位"绝不等于
+        /// "我们那批 LAN 段可以删"，删早了的症状是<b>同机另一个网段</b>在会话期间进隧道。
+        /// 【那这一格买到什么】两件事：①平台<b>随会话撤销</b>它的豁免 —— 我们自拼的排除路由
+        /// 是"拆不干净就整机断网"那一类事故的来源（Docs/13、残留 NRPT + 幽灵路由）；
+        /// ②它兜住我们列表里<b>根本没有</b>的那条（真实链路前缀，尤其是第二张网卡与
+        /// <c>169.254/16</c>）。
+        /// 【本类只做记账】把"我们的 v4 排除段里有几条是局域网形状"数出来写进判据行
+        /// （<see cref="Plan.LocalSubnetShaped"/>）。<b>下次拨号窗口</b>拿
+        /// <c>Get-NetRoute</c> 对照"平台装出来的豁免段 ⊇ 这几条"是否成立，成立才允许
+        /// 把这几条从列表里摘掉 —— 那一步是<b>减面</b>，必须在有实物之后做，不在本批。
+        /// </param>
         internal readonly record struct Input(
             IEnumerable<string> ProfileIncludes,
             IEnumerable<string> NarrowIncludes,
@@ -61,7 +79,8 @@ namespace ClashUWP.Vpn
             string Ipv6Pool,
             IEnumerable<string> ProfileExcludes,
             IEnumerable<string> NodeExcludes,
-            bool ApplyNodeExcludes);
+            bool ApplyNodeExcludes,
+            int ExcludeLocalSubnets = 0);
 
         /// <summary>
         /// 路由表的结论。四个桶里每一项都是 <c>地址/前缀</c>（族别已纠正），
@@ -72,13 +91,22 @@ namespace ClashUWP.Vpn
             IReadOnlyList<string> Ipv6Includes,
             IReadOnlyList<string> Ipv4Excludes,
             IReadOnlyList<string> Ipv6Excludes,
-            IReadOnlyList<string> Dropped)
+            IReadOnlyList<string> Dropped,
+            bool PlatformLocalSubnetExempt = false,
+            int LocalSubnetShaped = 0)
         {
             /// <summary>一行短摘要，进 <c>dataface-plugin.txt</c> 快照（行格式是机器契约：不换行、不刷长文本）。</summary>
             internal string Describe() =>
                 $"v4in=[{string.Join(",", Ipv4Includes)}] v6in=[{string.Join(",", Ipv6Includes)}] " +
                 $"v4ex={Ipv4Excludes.Count} v6ex={Ipv6Excludes.Count}" +
-                (Dropped.Count == 0 ? "" : $" 剔除={Dropped.Count}");
+                (Dropped.Count == 0 ? "" : $" 剔除={Dropped.Count}") +
+                // ★【1.0.138】平台位与"局域网形状段"计数同批出现才读得懂：
+                //   只印"平台位=1"不印重叠条数，就等于把"我们那批还在不在"藏起来。
+                //   平台位关时整段不印 —— 关就是这次连接与 1.0.137 逐字一致，
+                //   不需要一行"豁免=0 重叠=0"去占判据行的长度。
+                (PlatformLocalSubnetExempt
+                    ? $" 平台局域网豁免=1 局域网形状v4段={LocalSubnetShaped}"
+                    : "");
         }
 
         /// <summary>算出四个桶。纯函数，可离线单测。</summary>
@@ -174,7 +202,40 @@ namespace ClashUWP.Vpn
                 }
             }
 
-            return new Plan(v4Includes, v6Includes, v4Excludes, v6Excludes, dropped);
+            // ★【1.0.138】平台位开了就把"局域网形状"的 v4 排除段数出来（见 Input 的
+            //   <c>ExcludeLocalSubnets</c> 注释）。这一步<b>只数不删</b>：删的判据是
+            //   真机上"平台装出来的豁免段 ⊇ 这几条"，而那要一次拨号窗口。
+            //   数在<b>这里</b>而不是调用方，是因为"什么算局域网形状"属于本表的口径，
+            //   散到 BuildRoutes 就等于给这条判据开第二个定义处。
+            int shaped = 0;
+            if (i.ExcludeLocalSubnets != 0)
+            {
+                foreach (string cidr in v4Excludes)
+                    if (SplitCidr(cidr, out string addr, out _, out bool isV6) && !isV6 &&
+                        IsLocalShapedV4(addr))
+                        shaped++;
+            }
+
+            return new Plan(v4Includes, v6Includes, v4Excludes, v6Excludes, dropped,
+                            i.ExcludeLocalSubnets != 0, shaped);
+        }
+
+        /// <summary>
+        /// 这条 v4 地址是不是"局域网形状"：<c>10/8</c>、<c>172.16/12</c>、<c>192.168/16</c>
+        /// （RFC 1918）与 <c>169.254/16</c>（link-local）。
+        /// ★ 只按<b>地址</b>判，不按前缀长判 —— <c>192.168.21.0/24</c> 与
+        ///   <c>192.168.0.0/16</c> 都是局域网形状，但后者明显比平台那条"实际链路前缀"宽，
+        ///   这正是本批<b>不</b>敢拿平台位去替换列表的原因（宽出来的部分没有对手方）。
+        /// </summary>
+        internal static bool IsLocalShapedV4(string address)
+        {
+            string[] p = address.Split('.');
+            if (p.Length != 4 || !byte.TryParse(p[0], out byte a) || !byte.TryParse(p[1], out byte b))
+                return false;
+            return a == 10
+                || (a == 172 && b >= 16 && b <= 31)
+                || (a == 192 && b == 168)
+                || (a == 169 && b == 254);
         }
 
         /// <summary>

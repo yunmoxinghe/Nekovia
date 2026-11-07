@@ -54,13 +54,43 @@ namespace Windows.Storage
 
 namespace ClashUWP.Vpn
 {
+    // ★【1.0.133】记账式日志桩：本夹具要断言"缺键不出声、认不出才出声"（SettingsParse 与
+    //   SubscriptionAutoPolicy.NormalizeHours 的出声边界），吞掉的桩等于把纪律写成不可测。
     internal static class RollingLog
     {
-        internal static void Info(string channel, string message) { }
-        internal static void Warn(string channel, string message) { }
-        internal static void Error(string channel, string message) { }
-        internal static void Error(string channel, Exception ex) { }
+        /// <summary>本进程记下的日志行，格式 <c>级别 通道 消息</c>；测试自己 Clear。</summary>
+        internal static readonly System.Collections.Generic.List<string> Lines = new();
+
+        internal static void Clear() => Lines.Clear();
+
+        /// <summary>通道为 <paramref name="channel"/> 且包含 <paramref name="needle"/> 的行数。</summary>
+        internal static int Count(string channel, string needle)
+        {
+            int n = 0;
+            foreach (string line in Lines)
+                if (line.Contains(" " + channel + " ") && line.Contains(needle)) n++;
+            return n;
+        }
+
+        internal static void Info(string channel, string message) => Lines.Add($"I {channel} {message}");
+        internal static void Warn(string channel, string message) => Lines.Add($"W {channel} {message}");
+        internal static void Error(string channel, string message) => Lines.Add($"E {channel} {message}");
+        internal static void Error(string channel, Exception ex) => Lines.Add($"E {channel} {ex.GetType().Name}");
         internal static string Diag() => "";
+    }
+}
+
+namespace Windows.Foundation.Metadata
+{
+    /// <summary>
+    /// ★【1.0.138】平台能力闸（<c>PlatformCapability</c>）要编译得过 —— 产品的真实探针就是这两行。
+    /// 桩<b>恒 false</b>：夹具断言的是"拿到 false 之后我们做什么"（由注入的假探针驱动），
+    /// 不是"这台机器上到底有没有那六员"。让桩回答 true 反而会把矩阵测成假的。
+    /// </summary>
+    public static class ApiInformation
+    {
+        public static bool IsMethodPresent(string typeName, string methodName, uint parameterCount) => false;
+        public static bool IsApiContractPresent(string contractName, int majorVersion) => false;
     }
 }
 

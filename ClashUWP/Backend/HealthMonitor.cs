@@ -93,7 +93,7 @@ namespace ClashUWP.Backend
         /// 会在<b>判据根本不可信</b>的时候拆掉一条其实健康的隧道。
         /// 口径与 <see cref="PhysicalNetworkProbe"/> 一致：判据瞎了只记日志，不动手。
         /// </summary>
-        private const string StatusUnreadable = "状态读不出";
+        private const string StatusUnreadable = SessionVocabulary.Unreadable;
 
         /// <summary>
         /// 读一次连接状态，<b>最多等 <paramref name="timeoutMs"/> 毫秒</b>。

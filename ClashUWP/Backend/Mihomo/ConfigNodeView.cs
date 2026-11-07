@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+// ★【1.0.134 · 扫描器单一来源】行内解析的底层扫描改用 ClashUWP.Vpn.YamlFlowScan
+//   （与 KernelConfig 的行内改写器同一份状态机）。
+using ClashUWP.Vpn;
 
 namespace ClashUWP.Backend.Mihomo
 {
@@ -673,34 +676,30 @@ namespace ClashUWP.Backend.Mihomo
             return (scalars, lists);
         }
 
-        // ── 流式（flow style）小解析：逗号只在<b>深度 0 且引号外</b>处切 ──────────
+        // ── 流式（flow style）小解析 ─────────────────────────────────────────
+        // ★【1.0.134 · 扫描器单一来源】底层的"引号与嵌套括号感知"扫描收进
+        //   <see cref="YamlFlowScan"/>（<c>KernelConfig</c> 的行内改写器同一份）。
+        //   这里只留三个<b>读侧适配器</b>：把区间换成字符串、把"不是键值对"换成 null。
+        //   【为什么以前是两份】两份各写各的 ⇒ 改一份忘另一份，而"忘了"的样子是
+        //   界面读到的值与内核拿到的值不同。本次统一唯一的行为变化：双引号里的 <c>\"</c>
+        //   不再当引号结束（YAML 转义），单引号里 <c>''</c> 是一个引号字符 —— 方向是修。
 
         /// <summary>把 <c>a, b: [x, y], c</c> 这类行内内容按顶层逗号切开（尊重引号与 {}[] 嵌套）。</summary>
         private static List<string> FlowSplit(string s)
         {
             var parts = new List<string>();
-            int depth = 0;
-            char quote = '\0';
-            int begin = 0;
-            for (int i = 0; i < s.Length; i++)
+            // ★ 读侧刻意不管 malformed：扫不进时 FlowRanges 仍把能切的部分给回来，
+            //   代价只是"界面少一行"，不该因此把整行丢掉（写侧正相反，见 KernelConfig）。
+            foreach (var (start, stop) in YamlFlowScan.FlowRanges(s, 0, s.Length, out _))
             {
-                char ch = s[i];
-                if (quote != '\0')
-                {
-                    if (ch == quote) quote = '\0';
-                    continue;
-                }
-                if (ch is '"' or '\'') { quote = ch; continue; }
-                if (ch is '{' or '[') { depth++; continue; }
-                if (ch is '}' or ']') { depth--; continue; }
-                if (ch == ',' && depth == 0)
-                {
-                    parts.Add(s.Substring(begin, i - begin).Trim());
-                    begin = i + 1;
-                }
+                string piece = s.Substring(start, stop - start).Trim();
+                // ★ 空段直接不收。旧那份只在"最后一段"上筛空，中间的空段（<c>a,,b</c>、
+                //   尾随逗号）会收进列表 —— 三处调用方（两处 <c>SplitKeyValue</c> 循环、
+                //   一处 <c>FlowList</c>）都紧接着判"读不出/空串就跳过"，
+                //   所以收不收空段对结果没有影响，这里取更干净的一侧。
+                if (piece.Length > 0)
+                    parts.Add(piece);
             }
-            string last = s.Substring(begin).Trim();
-            if (last.Length > 0) parts.Add(last);
             return parts;
         }
 
@@ -724,34 +723,23 @@ namespace ClashUWP.Backend.Mihomo
         /// 拆 <c>key: value</c>：冒号必须在<b>深度 0 且引号外</b>（节点名里可能带冒号，
         /// 如 <c>"name: 机场: 东京"</c> 这种带引号的值，第一个引号外冒号才是分隔）。
         /// 无冒号或冒号在行首 ⇒ null（不是键值行）。
+        /// ★【1.0.134】扫描交给 <see cref="YamlFlowScan"/>；这里保留读侧的两条老约束
+        ///   （冒号不能在行首、不能是最后一个字符 —— 那两种留给他处的"空值父键"判据）。
         /// </summary>
         private static (string Key, string Value)? SplitKeyValue(string s)
         {
-            int depth = 0;
-            char quote = '\0';
-            for (int i = 0; i < s.Length; i++)
+            int i = YamlFlowScan.IndexTopLevelColon(s, 1, s.Length - 1);
+            if (i >= 0)
             {
-                char ch = s[i];
-                if (quote != '\0')
-                {
-                    if (ch == quote) quote = '\0';
-                    continue;
-                }
-                if (ch is '"' or '\'') { quote = ch; continue; }
-                if (ch is '{' or '[') { depth++; continue; }
-                if (ch is '}' or ']') { depth--; continue; }
-                if (ch == ':' && depth == 0 && i + 1 < s.Length && i > 0)
-                {
-                    string key = Unquote(s.Substring(0, i).Trim());
-                    string val = s.Substring(i + 1).Trim();
-                    // 尾注只在"值前面有空白"时剥（YAML 规则：<c>a:b</c> 的冒号不是注释语境，
-                    // 而 <c>port: 80 # x</c> 的 # 是注释）。这里只保守处理带空白的形态。
-                    int h = IndexCommentOutside(val);
-                    if (h >= 0) val = val.Substring(0, h).TrimEnd();
-                    // 键值都可能是 ""：key 空则整行不算键值。
-                    if (key.Length == 0) return null;
-                    return (key, val);
-                }
+                string key = Unquote(s.Substring(0, i).Trim());
+                string val = s.Substring(i + 1).Trim();
+                // 尾注只在"值前面有空白"时剥（YAML 规则：<c>a:b</c> 的冒号不是注释语境，
+                // 而 <c>port: 80 # x</c> 的 # 是注释）。判据同 YamlFlowScan 的类头 ①。
+                int h = YamlFlowScan.IndexCommentOutside(val);
+                if (h >= 0) val = val.Substring(0, h).TrimEnd();
+                // 键值都可能是 ""：key 空则整行不算键值。
+                if (key.Length == 0) return null;
+                return (key, val);
             }
             // 收尾：冒号在最后一字符（`key:` 空值父键）。
             string tt = s.TrimEnd();
@@ -763,35 +751,12 @@ namespace ClashUWP.Backend.Mihomo
             return null;
         }
 
-        /// <summary>找引号/嵌套外、且前面是空白的 <c>#</c>（行内尾注）；找不到回 -1。</summary>
-        private static int IndexCommentOutside(string s)
-        {
-            char quote = '\0';
-            int depth = 0;
-            for (int i = 1; i < s.Length; i++)
-            {
-                char ch = s[i];
-                if (quote != '\0')
-                {
-                    if (ch == quote) quote = '\0';
-                    continue;
-                }
-                if (ch is '"' or '\'') { quote = ch; continue; }
-                if (ch is '{' or '[') { depth++; continue; }
-                if (ch is '}' or ']') { depth--; continue; }
-                if (ch == '#' && depth == 0 && (s[i - 1] == ' ' || s[i - 1] == '\t'))
-                    return i;
-            }
-            return -1;
-        }
-
-        /// <summary>去成对的外层引号（单双都行）；内部引号原样保留，不猜转义。</summary>
-        private static string Unquote(string s)
-        {
-            if (s.Length >= 2 &&
-                ((s[0] == '"' && s[^1] == '"') || (s[0] == '\'' && s[^1] == '\'')))
-                return s.Substring(1, s.Length - 2);
-            return s;
-        }
+        /// <summary>
+        /// 去成对的外层引号（单双都行）；内部引号原样保留，不猜转义。
+        /// ★【1.0.134】本体在 <see cref="YamlFlowScan.Unquote"/>，这里只是本地短名 ——
+        ///   原来的 <c>IndexCommentOutside</c> 已经删掉（那份扫描和 KernelConfig 的行内改写器
+        ///   是同一个缺陷族的第二遍，见类头与 YamlFlowScan 的类注释）。
+        /// </summary>
+        private static string Unquote(string s) => YamlFlowScan.Unquote(s);
     }
 }

@@ -33,19 +33,32 @@ namespace ClashUWP.Vpn
     /// 1.0.21 / run 18~20）。两次独立实测都把它判死了，判据是同一个形状：
     ///
     ///   · 先遣项目 docs/76 的 tfmode 三臂：<b>空 assignment</b> ⇒ 数据面<b>默认 deny</b>
-    ///     （GenFail=23、只有装 filter 前瞬间溜过 1 个包）；<b>Allow*=true</b> ⇒ reqSeen=0；
-    ///     只有 <b>传 null</b> 才是"全部进隧道"的正常形态（reqSeen=24）。
+    ///     （GenFail=23、只有装 filter 前瞬间溜过 1 个包）；<b>空列表 + 两个布尔都 true</b>
+    ///     ⇒ reqSeen=0（全部旁路）；只有 <b>传 null</b> 才是"全部进隧道"的正常形态（reqSeen=24）。
     ///   · 我们自己的 run 19（Docs/08 §5.2）：filter 列表<b>非空</b>的两臂
     ///     <c>Encapsulated</c> 从数千掉到 <b>17</b>、<c>Injected=0</c>，宿主所有应用
     ///     20~30 ms <b>本地瞬败</b>（WSAEACCES 那类），连本包的 <c>127.0.0.1:9090</c>
     ///     回路都变成"积极拒绝"。
     ///
-    /// 合起来就是一句话：<b>assignment 一非空，平台就把"没匹配上 filter 的应用"按 deny 处理，
-    /// 而不是"照旧进隧道"</b>。官方文档在这里是空的（<c>VpnTrafficFilterAssignment</c> 的
-    /// <c>AllowInbound/AllowOutbound</c> 只有 "Gets or sets whether … is allowed or not" 一句，
-    /// <c>VpnRoutingPolicyType</c> 也只有两个成员、没说不匹配时怎么办），
-    /// 所以这两次实测就是我们的口径。⇒ 想表达"这些应用例外、其余照常"，
-    /// 在 traffic filter 这条路上要付出<b>整机断网</b>的代价，不能做成产品功能。
+    /// 合起来就是一句话：<b>assignment 一非空，未匹配 filter 的应用只有两个去处：
+    /// <c>AllowOutbound=false</c> ⇒ ALE deny、<c>true</c> ⇒ 绕开 VPN 直连；没有“照旧进隧道”这一档</b>。
+    /// ★ 严格说，"true ⇒ 旁路"的直接证据是<b>空列表</b>那一臂；非空列表 + true 的 19-2
+    /// 被 <c>AllowInbound=false</c> 干扰，未单独成立（要拆开两个布尔需要第三臂，未做）。
+    ///
+    /// 【官方原文能背书到哪】（2026-10-30 现读 Learn，逐条见 Docs/78 §4.4）
+    ///   · 背书"允许名单"这一层：<c>VpnTrafficFilter</c> 的每个属性都写
+    ///     "…allowed by this traffic filter"，profile 示例写 "all traffic allowed
+    ///     through this app must go over VPN"。
+    ///   · <b>不背书</b>未匹配流量怎么处置、<c>null</c> 是什么语义
+    ///     （<c>AllowInbound/AllowOutbound</c> 只有 "whether … is allowed or not" 一句）
+    ///     —— 这两条是我们的实测口径。
+    ///   · <c>SplitRouting</c> 原文只有 "allowed to talk through other interfaces"，
+    ///     且 profile options 明说出口由路由决定 ⇒ 它<b>不等于直连</b>；我们下发
+    ///     <c>0.0.0.0/0</c> 时平台会把连接标成 Force Tunneled，per-filter 能否压过
+    ///     路由表官方无明文、也未测干净。
+    ///
+    /// ⇒ 想表达“这些应用例外、其余照常”，在 traffic filter 这条路上只能把其余应用
+    ///   逐条枚举（不可行），不能做成产品功能。
     ///
     /// ══ 规则层为什么能做成 ══
     /// 内核在隧道出口那一侧看得见每条连接的<b>源地址+源端口</b>，而 Windows 侧

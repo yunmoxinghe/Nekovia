@@ -66,6 +66,30 @@ namespace ClashUWP.Backend
 
                         foreach (Uri u in pp.ServerUris)
                             sb.AppendLine($"      Uri={u} | Host={u.Host} | Port={u.Port}");
+
+                        // ★【1.0.138 · Docs/76 §三.15】预配层"第二读者"体检：只读、只记。
+                        //   Routes/DomainNameInfoList/TrafficFilters 一旦非空，平台会在拨号时
+                        //   按<b>预配的那份</b>再装一遍路由/NRPT，与我们插件在 Start 里下发的
+                        //   构成两个写同一格的读者 —— 那正是 Docs/71→75 反复还债的形状。
+                        //   本仓<b>不写</b>这三张列表（profileMirrorRoutes 缺省关），所以非空只可能
+                        //   来自别的路径（MDM / ProfileXML / 旧版本），出现就意味着权威表多了一段。
+                        //   单字段 try：一条读数中毒不许把这份取证面带走（1.0.96 · Docs/51）。
+                        try
+                        {
+                            sb.AppendLine($"    AlwaysOn={pp.AlwaysOn} RememberCredentials={pp.RememberCredentials}");
+                            sb.AppendLine($"    AppTriggers={pp.AppTriggers.Count} Routes={pp.Routes.Count} " +
+                                          $"DomainNameInfoList={pp.DomainNameInfoList.Count} " +
+                                          $"TrafficFilters={pp.TrafficFilters.Count}");
+                            if (pp.Routes.Count + pp.DomainNameInfoList.Count + pp.TrafficFilters.Count > 0)
+                                RollingLog.Warn("dump",
+                                    $"profile[{pp.ProfileName}] 预配层非空：Routes={pp.Routes.Count} " +
+                                    $"NRPT={pp.DomainNameInfoList.Count} Filters={pp.TrafficFilters.Count} " +
+                                    "⇒ 平台拨号时会按它再装一遍，与插件下发的那份构成第二读者");
+                        }
+                        catch (Exception ex)
+                        {
+                            sb.AppendLine($"    extras=读失败 {ex.GetType().Name}: {ex.Message}");
+                        }
                     }
                 }
 

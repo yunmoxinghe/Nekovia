@@ -201,7 +201,7 @@ namespace ClashUWP.Frontend
             var (sortMode, setSortMode) = UseState(NodeSort.Mode.Original);
             // ★【1.0.119 · 订阅自动更新】初值先按"关"画，挂载时从 settings.txt 现读一次再纠正
             //   （纠正那一段的理由写在挂载效果里，别在这儿重复）。
-            var (subAutoHours, setSubAutoHours) = UseState(0);
+            var (subAutoHours, setSubAutoHours) = UseState(AppSettings.DefaultSubAutoHours);
             // ★【1.0.126 · IPv6 界面出口】同样先按产品默认档画，挂载时随 AppSettings 现读纠正一次。
             //   ★【1.0.132】初值不再是写死的 0，而是 <see cref="LocalSettings.Ipv6ArmDefault"/>：
             //   原文那句"初值必须是产品默认那一档"本来就要求跟默认档同值，1.0.130 抬档时
@@ -496,8 +496,7 @@ namespace ClashUWP.Frontend
 
                             if (connectedSub.Length > 0
                                 && !ProfileGate.SwitchInProgress
-                                && !string.Equals(connectedSub, _subActive.Id,
-                                                  StringComparison.OrdinalIgnoreCase))
+                                && !SubscriptionManager.IdEquals(connectedSub, _subActive.Id))
                             {
                                 var adopt = await ProfileGate.AdoptSubscriptionAsync(connectedSub);
                                 if (adopt.Ok)
@@ -931,7 +930,7 @@ namespace ClashUWP.Frontend
                               "系统 profile 那条路另有更里层的闸：会话期间不写存储、断开后自动补；" +
                               "且只在本应用开着、没被挂起的时候检查 —— 没有后台任务，应用关了不会自己更新。")
                         .Foreground(Theme.SecondaryText),
-                    subAutoHours > 0
+                    subAutoHours > SubscriptionAutoPolicy.Off
                         ? TextBlock("★ 已开启：到点会重写生效配置并热重载内核。" +
                                     "订阅里换了节点、改了规则都会直接进到正在跑的隧道里（不断流），" +
                                     "没连的时候就在下一次连接生效。" +
@@ -1010,7 +1009,9 @@ namespace ClashUWP.Frontend
                     TextBlock("★ 装机实测状态（【1.0.130】更新）：0 档每天都在跑；1 档跑过被批准的拨号窗口并拿到" +
                               "全部形状（隧道 ULA 地址、2000::/3 进隧道、v6 节点的 /128 宿主路由落在物理 WLAN），" +
                               "本档还实测了它的代价 —— 订阅里那 4 个 ipv6-高速-* 字面量节点在桥内核里拨不通" +
-                              "（官方 clean-room 原文 ip version error）。2 档也拿到了流量层实物：本机经路由器开" +
+                              "（内核给的原因串是 ip version error；这一行只出现在内核的 warning 日志流里，" +
+                              "delay 接口不带回它 —— 桥内还没捞过：档 1 下要有一条 v6 字面量的流量真进隧道，" +
+                              "再点「内核日志」，本轮未做）。2 档也拿到了流量层实物：本机经路由器开" +
                               "「IPv6功能」后有了全局 v6，curl -6 走假 IP v6 池进隧道、源地址是隧道自己那个 " +
                               "ULA，四个站点两族同码，且 v6 字面量节点第一次被真 v6 拨通。" +
                               "★ 默认档因此从 0 抬到 2（一手数据 Docs/69；想回去点上面两个按钮就行，不用重装包）。")
@@ -1087,7 +1088,7 @@ namespace ClashUWP.Frontend
         {
             if (!SubscriptionAutoPolicy.IsOn(hours)) return null;
             foreach (var p in profiles)
-                if (p.Id == active.Id)
+                if (SubscriptionManager.IdEquals(p.Id, active.Id))   // ★【1.0.133.2】唯一判等口径，理由见 IdEquals 注释
                     return SubscriptionAutoPolicy.NextDueAt(p.FetchedAt, hours,
                                                             SubscriptionAutoUpdater.FailStreak);
             return null;   // 生效那份的文件不在清单里：没有"上次"，不猜一个下次
@@ -1107,7 +1108,11 @@ namespace ClashUWP.Frontend
             foreach (int h in SubscriptionAutoPolicy.IntervalHours)
             {
                 int hours = h;   // 闭包捕获当前值：直接捕获循环变量在旧 C# 里会全部指向最后一档
-                string label = hours == 0 ? "关闭" : $"{hours}h";
+                // ★【1.0.133】"哪一档是关闭"只认 <see cref="SubscriptionAutoPolicy.Off"/>：
+                //   按钮上的 "关闭" 字样是界面自己的短标签（状态行用的是
+                //   <see cref="SubscriptionAutoPolicy.Label"/> 那句"每 N 小时"），但<b>判据</b>
+                //   不能在这里再写一遍 0 —— 1.0.132 的教训就是这个 0 写在调用点上。
+                string label = hours == SubscriptionAutoPolicy.Off ? "关闭" : $"{hours}h";
                 buttons.Add(Button((current == hours ? "▶ " : "") + label,
                     () => _ = SetSubAutoHoursAsync(hours, set)));
             }
@@ -1166,13 +1171,10 @@ namespace ClashUWP.Frontend
             return HStack(8, buttons.ToArray());
         }
 
-        /// <summary>按钮上的短名（长代价在 <see cref="Ipv6ArmNote"/> 那一行）。</summary>
-        private static string Ipv6ArmShort(int arm) => arm switch
-        {
-            1 => "堵泄漏",
-            2 => "全链路",
-            _ => "不动",
-        };
+        /// <summary>按钮上的短名（长代价在 <see cref="Ipv6ArmNote"/> 那一行）。
+        /// ★【1.0.142】名字本身挪到权威侧 <see cref="LocalSettings.Ipv6ArmShort"/> ——
+        ///   调试命令回显档位要说同一个名字，两份迟早漂。</summary>
+        private static string Ipv6ArmShort(int arm) => LocalSettings.Ipv6ArmShort(arm);
 
         /// <summary>
         /// 当前档位的代价，逐档写。★ 三档<b>都说自己的坏处</b>：只说好处会诱导用户抬档。
@@ -1186,7 +1188,8 @@ namespace ClashUWP.Frontend
                  "包会进隧道；内核不解析 AAAA，普通应用拿不到 v6 记录，因此不会优先 v6。" +
                  "代价：IPv6 节点的外层连接要靠 /128 宿主路由兜住（候选与读侧自愈到 1.0.127 才齐）。" +
                  "★【1.0.130 实测】这一档还把订阅里的 v6 字面量节点掐死了：桥内核拨 ipv6-高速-德州 " +
-                 "回 503（官方 mihomo 同配置的原文是 dns resolve failed: ip version error）。" +
+                 "回 503（内核侧那一行的原文是 dns resolve failed: ip version error，出处链见 Docs/77；" +
+                 "它只进内核 warning 日志流，delay 接口正文不带原因串 —— 桥内运行时取证仍未做）。" +
                  "好处：隧道里根本没有可用的 v6，应用拿不到 AAAA 就自然回 v4，不会开出" +
                  "一条" + "「看着像 v6、其实取决于节点」的连接。",
             2 => "档 2（全链路，★ 1.0.130 起的默认档）：在 1 之上再开内核侧 IPv6" +
@@ -1335,8 +1338,7 @@ namespace ClashUWP.Frontend
         private string SubLabel(string subId)
         {
             if (subId.Length == 0) return "(无)";
-            var p = _subProfiles.FirstOrDefault(x =>
-                string.Equals(x.Id, subId, StringComparison.OrdinalIgnoreCase));
+            var p = _subProfiles.FirstOrDefault(x => SubscriptionManager.IdEquals(x.Id, subId));
             return p != null ? ProfileGate.DisplayName(p, _subProfiles) : subId;
         }
 
@@ -1353,7 +1355,7 @@ namespace ClashUWP.Frontend
         private Element DivergenceLine(SubscriptionManager.ActiveInfo subActive, string connectedSub)
         {
             if (connectedSub.Length == 0) return Empty();
-            if (string.Equals(connectedSub, subActive.Id, StringComparison.OrdinalIgnoreCase))
+            if (SubscriptionManager.IdEquals(connectedSub, subActive.Id))
                 return Empty();
 
             return TextBlock(
@@ -1714,7 +1716,7 @@ namespace ClashUWP.Frontend
                 items.Add(TextBlock($"── 已存 {profiles.Count} 份 ──"));
                 foreach (var p in profiles)
                 {
-                    bool isActive = string.Equals(p.Id, active.Id, StringComparison.OrdinalIgnoreCase);
+                    bool isActive = SubscriptionManager.IdEquals(p.Id, active.Id);
                     string id = p.Id;
                     // ★【1.0.72】显示响应头带来的订阅名（如「星链机场」），
                     //   不再把 URL 派生的长 id 直接糊在按钮上；重名时 DisplayName 会补 host。

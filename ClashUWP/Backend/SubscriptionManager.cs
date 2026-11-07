@@ -170,7 +170,7 @@ namespace ClashUWP.Backend
 
                 var info = SubscriptionView.Parse(text, text.Length, DateTime.Now);
                 var list = await ListAsync();
-                var self = list.FirstOrDefault(x => x.Id == id)
+                var self = list.FirstOrDefault(x => IdEquals(x.Id, id))
                            ?? new Profile(id,
                                   displayName.Length > 0 ? displayName : FallbackName(id, url),
                                   url, DateTime.Now, text.Length, info.NodeCount, info.RuleCount,
@@ -261,7 +261,7 @@ namespace ClashUWP.Backend
                 var info = SubscriptionView.Parse(text, text.Length, DateTime.Now);
                 var (_, url) = await GetActiveAsync();
                 var list = await ListAsync();
-                var self = list.FirstOrDefault(x => x.Id == id);
+                var self = list.FirstOrDefault(x => IdEquals(x.Id, id));
                 string shown = self != null ? DisplayName(self, list) : FallbackName(id, url);
 
                 // ★【1.0.109】这一段就是三段式里的"后修改"，由 VpnSession 在拆完会话之后调用。
@@ -473,7 +473,7 @@ namespace ClashUWP.Backend
                 //   每 3 秒追一行 settings.txt 纯属噪音；且 config.yaml 被内核短暂占着时
                 //   1.0.62 实测会刷 COMException 失败行）。写之前已 set 过才可能到这，
                 //   所以跳过是安全的。
-                if (string.Equals(before.Id, id, StringComparison.OrdinalIgnoreCase))
+                if (IdEquals(before.Id, id))
                     return new Result(true, $"生效订阅已是 {id}，无需回填", id);
                 await WriteAllTextAsync(ActiveName, text);
                 await SetActiveAsync(id);
@@ -672,7 +672,7 @@ namespace ClashUWP.Backend
         internal static async Task<Result> DeleteAsync(string id)
         {
             var (activeId, _) = await GetActiveAsync();
-            if (string.Equals(id, activeId, StringComparison.OrdinalIgnoreCase))
+            if (IdEquals(id, activeId))
                 return new Result(false, "不能删当前生效的订阅（先切到别的）");
 
             string path = PathFor(id);
@@ -705,6 +705,25 @@ namespace ClashUWP.Backend
         // ── 列表 ──────────────────────────────────────────────────────────
 
         internal sealed record ActiveInfo(string Id, string Url);
+
+        /// <summary>
+        /// ★【1.0.133.2】"这两条是不是同一份订阅"的<b>唯一</b>判等口径。
+        ///   一个 profile id 同时活在三个地方：<c>settings.txt</c> 的<b>键名</b>
+        ///   （<c>subUrl:{id}</c>/<c>subName:{id}</c>）、<c>subActive=</c> 的<b>值</b>、
+        ///   以及 <c>subscriptions\{id}.yaml</c> 的<b>文件名</b>。后两者各有自己的 casing
+        ///   （文件名是 Windows 存下来的那份，值是我们写进去的那份），而 <see cref="MakeId"/>
+        ///   直接用 <c>Uri.Host</c> + 路径，<b>保留大小写</b>。
+        ///   ⇒ 不区分大小写不是偏好，是事实：<c>ListAsync</c> 的条目数由文件枚举决定，
+        ///     键表现在也是大小写不敏感的（<see cref="SettingsParse.Parse"/>），文件系统同样不区分。
+        ///   改前这件事在代码里散着 <b>16 处、两种写法</b>：9 处用 <c>==</c>/<c>!=</c>
+        ///   （清单查找 2 + 显示名去重 2 + 自动更新与界面到期 2 + 平台 profile 匹配 3，全部分大小写），
+        ///   7 处显式写 <c>OrdinalIgnoreCase</c>（幂等短路、删除闸门、CLI 与面板的 ▶、跟账判定、显示名查找）。
+        ///   于是同一个"是不是同一份"，在删除闸门里算同一份、在自动更新的 mtime 查找里算两份
+        ///   （找不到 ⇒ 这一轮不更新，且一声不出）。形状与本批对默认值做的事同类：
+        ///   <b>判据只许有一个定义处</b>，16 处现在全部引用这里。
+        /// </summary>
+        internal static bool IdEquals(string a, string b)
+            => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
         /// <summary>当前生效的 profile id 与它的 URL。</summary>
         internal static async Task<ActiveInfo> GetActiveAsync()
@@ -773,29 +792,41 @@ namespace ClashUWP.Backend
         // ── settings.txt 读写（与 AppSettings 同一文件、同一格式）───────────
 
         /// <summary>
-        /// 读 settings.txt 的"键=值"行。★ 只读我们这两个键，别的键原样留着 ——
+        /// 读 settings.txt 的"键=值"行。★ 只读我们这几个键，别的键原样留着 ——
         /// 这个文件同时被 <c>LocalSettings</c>（组件侧）和 <c>AppSettings</c>（前台）用，
         /// 谁都不能把它整个覆写掉。
+        ///
+        /// ★★【1.0.133.2】行格式改走 <see cref="SettingsParse.Parse"/> —— 这里原本自己写了
+        ///   一份逐字相近但<b>口径不同</b>的循环：键表用 <c>StringComparer.Ordinal</c>，
+        ///   而共享层用 <c>OrdinalIgnoreCase</c>。于是"同一个键名换一下大小写算不算同一个键"
+        ///   这件事由<b>哪个读者在读</b>决定 —— 这正是 1.0.93 立「解析只剩一份」时要消灭的形状
+        ///   （<c>Docs/48</c>），也是 1.0.132 在 <c>ipv6</c> 上实测过的分叉（<c>Docs/71</c> §二）：
+        ///   两套实现靠注释维系，改一边不会让另一边报警。
+        ///   ★ 本类的 I/O（异步读、追加写）保持不变，收掉的只有<b>文本 → 值</b>那一层。
+        ///
+        /// 【换成大小写不敏感后，<c>subUrl:{id}</c> 会不会把两份订阅并成一份】查过 <see cref="MakeId"/>
+        ///   与 <see cref="ListAsync"/>，结论是<b>不会新增数据丢失，反而修掉一格旧的错配</b>：
+        ///   · 列表的条目数由 <c>subscriptions\</c> 目录的<b>文件枚举</b>决定，键表只负责补 url/name，
+        ///     所以键表怎么合并都不可能让列表少一条或多一条；
+        ///   · id 只差大小写的两份订阅，在 Windows 区分大小写不敏感的存储上<b>本来就是同一个
+        ///     <c>{id}.yaml</c></b>（<c>ExistsAsync</c> 先把第二份判成"更新同一份"，
+        ///     这是 <c>MakeId</c> 注释里写明的既有边界），旧的 Ordinal 表反而会在文件已合并后
+        ///     留下第二个大小写的孤儿键，让 <c>ListAsync</c> 按文件名那次 casing 查不到 url
+        ///     而退回显示长 id；不敏感表查得到，显示的是最后写进去的那份 —— 与"同一份订阅"一致。
         /// </summary>
         private static async Task<Dictionary<string, string>> ReadSettingsAsync()
         {
-            var dict = new Dictionary<string, string>(StringComparer.Ordinal);
             try
             {
-                StorageFile? f = await LocalState.TryGetFileAsync("settings.txt");
-                if (f == null) return dict;
-                string text = await LocalState.ReadTextAsync(f);
-                foreach (string line in text.Replace("\r\n", "\n").Split('\n'))
-                {
-                    string t = line.Trim();
-                    if (t.Length == 0 || t.StartsWith("#")) continue;
-                    int eq = t.IndexOf('=');
-                    if (eq <= 0) continue;
-                    dict[t.Substring(0, eq).Trim()] = t.Substring(eq + 1).Trim();
-                }
+                StorageFile? f = await LocalState.TryGetFileAsync(SettingsParse.FileName);
+                if (f == null) return SettingsParse.Empty();
+                return SettingsParse.Parse(await LocalState.ReadTextAsync(f));
             }
-            catch { /* 读不到就当没有，不影响调用方做别的事 */ }
-            return dict;
+            catch
+            {
+                // 读不到就当没有，不影响调用方做别的事
+                return SettingsParse.Empty();
+            }
         }
 
         /// <summary>
@@ -809,7 +840,7 @@ namespace ClashUWP.Backend
         {
             try
             {
-                await LocalState.AppendTextAsync("settings.txt", $"{key}={value}\n");
+                await LocalState.AppendTextAsync(SettingsParse.FileName, $"{key}={value}\n");
             }
             catch (Exception ex)
             {
@@ -836,7 +867,12 @@ namespace ClashUWP.Backend
         /// </summary>
         internal static async Task SetAutoUpdateHoursAsync(int hours)
         {
-            int normalized = SubscriptionAutoPolicy.NormalizeHours(hours.ToString());
+            // ★【1.0.133.1】通道名传 <c>null</c> 是<b>决定</b>不是遗漏：这里的入参来自界面按钮
+            //   （遍历白名单，本来就是合法值），被归一是设计而不是"用户的值被改了"，
+            //   出声只会变成每次点击一行的噪声。出声边界见 Docs/72 §四。
+            //   ★ 参数现在必填（不再有 <c>= null</c> 默认）—— 1.0.133 装机实物证明"可选默认值"
+            //     会让读侧忘记传，把出声写成注释而不是代码（AppSettings 那一处就是这么漏的）。
+            int normalized = SubscriptionAutoPolicy.NormalizeHours(hours.ToString(), null);
             await AppendSettingAsync(AutoHoursKey, normalized.ToString());
             AppSettings.SubAutoHours = normalized;
         }
@@ -894,7 +930,7 @@ namespace ClashUWP.Backend
             if (host.Length == 0) return p.Id;
             // host 也撞（同 host 不同 path，MakeId 的已知边界）⇒ 用 id 保唯一。
             foreach (Profile q in all)
-                if (q.Id != p.Id && string.Equals(HostOf(q.Url), host, StringComparison.OrdinalIgnoreCase))
+                if (!IdEquals(q.Id, p.Id) && string.Equals(HostOf(q.Url), host, StringComparison.OrdinalIgnoreCase))
                     return p.Id;
             return host;
         }
@@ -903,7 +939,7 @@ namespace ClashUWP.Backend
         {
             // O(n) 遍历，但 n 是个位数（订阅数量通常 ≤5），不需要 HashSet
             foreach (Profile q in all)
-                if (q.Id != p.Id && string.Equals(q.Name, p.Name, StringComparison.OrdinalIgnoreCase))
+                if (!IdEquals(q.Id, p.Id) && string.Equals(q.Name, p.Name, StringComparison.OrdinalIgnoreCase))
                     return true;
             return false;
         }
@@ -979,7 +1015,7 @@ namespace ClashUWP.Backend
             sb.Append($"共 {profiles.Count} 份，生效={active.Id}({activeUrlShown})");
             foreach (var p in profiles)
             {
-                bool isActive = string.Equals(p.Id, active.Id, StringComparison.OrdinalIgnoreCase);
+                bool isActive = IdEquals(p.Id, active.Id);
                 string shown = DisplayName(p, profiles);
                 if (!string.Equals(shown, p.Id, StringComparison.Ordinal))
                     shown += $" [{p.Id}]";   // CLI 的 switch/delete 还要用 id

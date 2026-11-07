@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
+using Windows.Foundation;
 using Windows.Networking;
 using Windows.Networking.Sockets;
 using Windows.Networking.Vpn;
@@ -125,8 +126,12 @@ namespace ClashUWP.Vpn
         private static string s_lastBridgeConfig = "";
         /// <summary>同上：那次 start 用的 mihomo home（<c>KernelHome.Ensure()</c> 的返回值）。</summary>
         private static string s_lastBridgeMmdbDir = "";
-        /// <summary>同上：那次 start 用的 MTU。</summary>
-        private static int s_lastBridgeMtu = 1400;
+        /// <summary>同上：那次 start 用的 MTU。
+        /// ★【1.0.136】初值引用 <see cref="VpnPluginConfig.DefaultMtu"/>，不再是第二份 1400 字面量。
+        ///   它只在"本进程还没做过全量 start 就要重绑"时兜底；真值永远来自 <c>_config.Mtu</c>
+        ///   （<c>2531</c> 那行），而 <c>_config.Mtu</c> 与 <c>VpnChannel.Start</c> 的 mtuSize
+        ///   是同一个变量 ⇒ 桥、接口、YAML 种子块三者同源。</summary>
+        private static int s_lastBridgeMtu = (int)VpnPluginConfig.DefaultMtu;
 
         // ── 数据面取证采样（黑洞定位用）────────────────────────────────────
         // 每个方向只留前 MaxTunSamples 个包的头部摘要，写进 LocalState\tun-sample.txt。
@@ -147,19 +152,143 @@ namespace ClashUWP.Vpn
             }
         }
 
+        // ═════════════════════════════════════════════════════════════════
+        // ★【1.0.138 · Docs/76 §三.2】流首包应用归属（<c>VpnPacketBuffer.AppId</c>）。
+        //
+        // 【这一格想买什么】条文原话 <i>"Gets the app ID representing the app that caused
+        //   this packet to flow. <b>This is present only on the first packet of a flow.</b>"</i>
+        //   ⇒ 平台一手的 per-flow 进程归属。我们现在的应用分流靠内核侧反查
+        //   （<see cref="ProcessLookupProbe"/>，1.0.138.6 起住在 <c>Vpn\</c>：mihomo 用
+        //   <c>GetExtendedTcpTable/UdpTable</c> + <c>OpenProcess</c> +
+        //   <c>QueryFullProcessImageNameW</c>），而那份注释自己写明最坏的形态是
+        //   "名单存得下、注得进、但永远不命中 —— 而且不报错"。平台侧归属不经过端口表，
+        //   就没有那一张静默失败面。
+        // 【本批只做到哪一步】<b>采样与出声，不接进分流判据</b>。
+        //   理由是 Docs/76 §八.2 那句未验：AppContainer 里到底给不给 AppId，
+        //   我们不知道；旁边的端口表证据<b>推不到</b>这一员。
+        //   所以这一格现在的产物只有两个：命中/缺席计数（判"给不给"）
+        //   与前 N 条原文（判"给的是哪种 <c>VpnAppIdType</c>"）。
+        // 【为什么单独一个 list 而不并进 s_outSamples】两条的<b>封顶口径</b>不同：
+        //   包形状采样固定 12 条（<see cref="MaxTunSamples"/>），归属采样由
+        //   <c>appIdSample</c> 把手决定（默认 12、可 0..64、0=不采）。
+        //   共用一个 list 会让"把手明明调过 64，档案里还是 12 条"变成新的疑案。
+        // 【热路径纪律】本方法只在<b>摘到 buffer 之后</b>被调一次，且第一件事就是
+        //   比上限（一次 <c>Volatile.Read</c>），到上限后<b>只剩这一次比较</b>；
+        //   读 <c>buffer.AppId</c> 与拼串全部在门内。热路径禁记日志（Docs/11）。
+        // ═════════════════════════════════════════════════════════════════
+        private static readonly List<string> s_flowAppSamples = new();
+        private static int _flowAppIdPresent;   // Interlocked：AppId 非空的包数
+        private static int _flowAppIdNull;      // Interlocked：AppId 为空的包数
+        private static int _flowAppSampleTaken; // Interlocked：实际采样条数（受把手上限约束）
+
+        /// <summary>
+        /// 读一条 buffer 的流首包归属。<b>绝不抛</b>：任何异常都归成"读不出"这一格，
+        /// 因为调用点在 <c>Encapsulate</c> 里 —— 平台同步回调漏出异常的后果
+        /// 是"平台此后不再交包"（run 34 实测），比少一条采样严重几个量级。
+        /// </summary>
+        private static void SampleFlowAppId(VpnPacketBuffer buffer)
+        {
+            int cap = System.Threading.Volatile.Read(ref s_appIdSampleCap);
+            if (cap <= 0)
+                return;
+            if (System.Threading.Volatile.Read(ref _flowAppSampleTaken) >= cap)
+                return;   // 采满了：这里就是本方法在热路径上的全部代价
+
+            try
+            {
+                VpnAppId? appId = buffer.AppId;
+                if (appId is null)
+                {
+                    Interlocked.Increment(ref _flowAppIdNull);
+                    return;
+                }
+                Interlocked.Increment(ref _flowAppIdPresent);
+                // 到这一格才占采样名额：缺席也是结论，但不该把名额刷光。
+                int slot = Interlocked.Increment(ref _flowAppSampleTaken);
+                if (slot > cap)
+                    return;
+                lock (s_sampleGate)
+                {
+                    if (s_flowAppSamples.Count < cap)
+                        s_flowAppSamples.Add($"#{slot} type={appId.Type} value={appId.Value}");
+                }
+            }
+            catch (Exception ex)
+            {
+                // 只记第一次：投影层坏掉的样子与档 3 那次（InvalidCastException）同一族。
+                // ★ 门闩用 Interlocked 的<b>返回值</b>判，不"先置位再读"（同 :1616 那条教训）。
+                if (Interlocked.Exchange(ref s_flowAppErrorLogged, 1) == 0)
+                {
+                    RollingLog.Warn("flow-appid",
+                        $"读 buffer.AppId 抛异常（本会话不再尝试）：{ex.GetType().Name}: {ex.Message}");
+                }
+            }
+        }
+
+        private static int s_flowAppErrorLogged;
+
+        /// <summary>
+        /// ★【1.0.138 · Docs/76 §三.14】只读一次"这一帧该走哪个传输"的两个位。
+        ///
+        /// <c>TransportAffinity</c> 的条文原话是 "<i>Gets or sets a number specifying which
+        /// transport object to use as specified in the VpnChannel:Start* methods. This allows
+        /// the selection between the main and the optional transports.</i>"；
+        /// <c>TransportContext</c> 是 1803 加的"平台给插件的上下文对象"。
+        ///
+        /// 【为什么只读不写】我们只有<b>一个</b>外层传输（<c>optionalOuterTunnelTransport</c>
+        ///   恒传 null），多传输那一族（<c>StartReconnectingTransport</c>）已被官方判死
+        ///   （Docs/76 §四.3）⇒ 写它没有对手方，改了只会引入一个没人验证的变量。
+        /// 【预期 vs 实测】预期恒 <c>0</c> / <c>null</c>；但"预期"不是证据，
+        ///   而读它零风险（不写、不改列表、不碰归还路径）⇒ 一行日志换一次确定性。
+        /// </summary>
+        private static void SampleTransportHint(VpnPacketBuffer buffer)
+        {
+            if (Interlocked.Exchange(ref s_transportHintTaken, 1) == 1)
+                return;
+            try
+            {
+                uint affinity = buffer.TransportAffinity;
+                string ctx;
+                try
+                {
+                    object? context = buffer.TransportContext;
+                    ctx = context is null ? "null" : context.GetType().FullName ?? "非 null";
+                }
+                catch (Exception exInner)
+                {
+                    // 1803 以下没有这一员；本会话不再试（与 AppId 的处置同一条）。
+                    ctx = $"读失败({exInner.GetType().Name})";
+                }
+                RollingLog.Info("transport-hint",
+                    $"首个 send buffer：TransportAffinity={affinity} TransportContext={ctx}");
+            }
+            catch (Exception ex)
+            {
+                RollingLog.Warn("transport-hint",
+                    $"读 TransportAffinity 抛 {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        private static int s_transportHintTaken;
+        /// <summary>本次会话的采样上限快照（<c>Connect</c> 里从把手取一次，热路径不再读把手）。</summary>
+        private static int s_appIdSampleCap;
+
         /// <summary>把两侧采样落盘（fire-and-forget；写不了就不写）。</summary>
         private static void WriteTunSamples(string tag)
         {
-            string outText, inText;
+            string outText, inText, appText;
             lock (s_sampleGate)
             {
                 outText = string.Join("\r\n", s_outSamples);
                 inText = string.Join("\r\n", s_inSamples);
+                // ★【1.0.138 · §三.2】第三段：平台给的流首包归属原文（含 VpnAppIdType）。
+                appText = string.Join("\r\n", s_flowAppSamples);
             }
             string content =
                 $"Time={DateTime.Now:yyyy-MM-dd HH:mm:ss} tag={tag}\r\n" +
                 $"--- 本机 → 内核（Encapsulate 收到的包）---\r\n{outText}\r\n" +
-                $"--- 内核 → 本机（回程泵注入的包）---\r\n{inText}\r\n";
+                $"--- 内核 → 本机（回程泵注入的包）---\r\n{inText}\r\n" +
+                $"--- 平台侧流首包归属（buffer.AppId，最多 {s_appIdSampleCap} 条）---\r\n{appText}\r\n";
             _ = Task.Run(async () =>
             {
                 try
@@ -208,6 +337,20 @@ namespace ClashUWP.Vpn
         private string _splitNote = "未处理";
 
         /// <summary>
+        /// ★【1.0.138.6 · G9 验收】<b>本进程</b>（插件宿主 = 内核所在的那颗）能不能按连接归因到
+        /// 别的进程 —— <see cref="ProcessLookupProbe.Run"/> 的原文结论。
+        /// 【为什么必须是插件自己跑】<c>PROCESS-NAME/PROCESS-PATH</c> 的三步 Win32 调用
+        ///   （取连接表 → OpenProcess → QueryFullProcessImageName）发生在<b>内核所在的进程</b>，
+        ///   而 1.0.106 起内核住在第二个入口 <c>VpnHost</c> 的宿主里（Docs/53 §五）。
+        ///   以前只有前台那份读数，"同包同 capability 所以是旁证"这句是<b>当前提写的、没验过</b>；
+        ///   1.0.138.5 前台实测回的是「TcpTable=失败 rc=5 + 除自己外只看见 Idle」，
+        ///   要判这条功能死不死，缺的就是宿主进程里那一手读数（容器 SID 两边一比即知同不同笼）。
+        /// 【为什么放实例字段】同 <see cref="_splitNote"/>：它是"这一条会话"的档案，
+        ///   而且本类是每会话一颗实例，不存在跨会话串读数。
+        /// </summary>
+        private string _appSplitProbeNote = "(未跑)";
+
+        /// <summary>
         /// ★【1.0.40 · DNS 可配】本次连接读到的 <c>dns-config.txt</c>（总闸关/文件空时是空对象）。
         /// 它有三个读者，必须共用这<b>一个实例</b>：
         ///   ① <see cref="KernelConfig.Transform"/> 的 dns 块覆盖；
@@ -233,6 +376,19 @@ namespace ClashUWP.Vpn
         private uint _unknownPackets;
         private uint _injectedPackets;
         private uint _nonUnicastDropped;
+
+        /// <summary>
+        /// ★【1.0.143】最近一次"有包经过"的 <see cref="Environment.TickCount64"/>：
+        ///   <c>_lastEncapTick</c> = 平台交来出站包（宿主 → 隧道），
+        ///   <c>_lastInjectTick</c> = 我们注入回程包（隧道 → 宿主）。
+        /// 【为什么加】心跳里只有<b>累计值</b>，答不了"现在这一刻还有没有流量" ——
+        ///   而 828 那类"平台判空闲"的问题问的恰恰是这个。心跳里加 <c>quiet=a/b</c>
+        ///   （各侧已静默多少秒），就能一眼分清"平台拆的时候两向都停了"和
+        ///   "流量还在涨、平台却拆了"这两种完全不同的因果。
+        /// ★ 只在<b>已有</b>的计数点上加一次 <c>Volatile.Write</c>，不新增任何 IO / 分配。
+        /// </summary>
+        private long _lastEncapTick;
+        private long _lastInjectTick;
         /// <summary>★【1.0.66】<b>字节</b>计数（供状态通知算实时上下行，同时进会话日志）。
         /// 口径必须写清：量的是<b>隧道 L3</b> —— <c>_outBytes</c> = 平台交来的每个出站 IP 包的
         /// <c>Buffer.Length</c>（不含外层 UDP 封装），<c>_inBytes</c> = 注回本机的每个回程 IP 包长度。
@@ -321,9 +477,27 @@ namespace ClashUWP.Vpn
         private uint _transportChecksumFixed;
         /// <summary>首个补算事件是否已写进系统日志（只写一次，避免逐包刷屏）。</summary>
         private int _checksumFixLogged;
-        /// <summary>回程包大于 Receive 池容量（=mtuSize）而被丢的条数。
-        /// 黑洞排查必读：内核在回，但包太大投不进去，和「内核没回」是两种病。</summary>
+        /// <summary>回程包大于 Receive 池容量（=mtuSize，官方明文）而被丢的条数。
+        /// 黑洞排查必读：内核在回，但包太大投不进去，和「内核没回」是两种病。
+        /// ★ 历次实测恒为 0（Docs/09 C6：run 15–20、1.0.47 验收、心跳行 <c>big=</c> 全部 0），
+        ///   所以这一列现在是"证伪用"的：非 0 就说明内核真的吐了个比接口 MTU 长的包，
+        ///   判据见 <see cref="s_oversizedFirst"/> 那一行原文。</summary>
         private static int s_oversizedPackets;
+
+        /// <summary>
+        /// ★【1.0.136】第一个被丢掉的超 MTU 回程包的原文摘要（族 / 长度 / 池容量 / <c>IpPacket.Describe</c>）。
+        ///
+        /// 【为什么要它】从前这一支只留一个整数：<c>big=3</c> 既分不清是 v4 还是 v6、
+        ///   也分不清是"内核吐了 1500"还是"我们传给内核的 mtu 与交给 Start 的 mtuSize 不同源"。
+        ///   本批把 MTU 收成单一来源之后，后者理论上已经不可能 ⇒ 真出现非 0 时唯一有价值的问题
+        ///   是"内核为什么会吐这么长的包"，而那要的是包头，不是计数。
+        /// 【为什么不在这儿做分片/发 ICMP】见本方法调用点的注释：官方内核（gvisor）已经
+        ///   按 RFC 4443 §3.2 自己发 Packet Too Big、并按 RFC 2460 §4.5 拒绝分片转发，
+        ///   C# 侧重写那一条就是"同一个决定写两遍"，而且我们的假 IP 源根本收不到 ICMP。
+        /// 【口径】只记第一条（与 <c>s_injectFirstError</c> 同一套写法）；进快照
+        ///   <c>OversizedFirst=</c> 一行，不进心跳行（那是机器契约）。
+        /// </summary>
+        private static string s_oversizedFirst = "";
 
         /// <summary>回程注入失败（借不到 receive buffer / 归还抛异常）的次数。
         /// ★ 静态口径：跨会话累计，与 <c>s_oversizedPackets</c> 一致。
@@ -379,6 +553,15 @@ namespace ClashUWP.Vpn
 
         /// <summary>给日志用的只读视图（<see cref="RollingLog"/> 在后台任务入口就要写行，拿不到实例）。</summary>
         internal static uint ConnectCalls => s_connectCalls;
+
+        /// <summary>
+        /// 本进程是否有一条<b>已经开始</b>（<c>StartWithTrafficFilter</c> 成功）且尚未 Disconnect 的会话。
+        /// 只给 S3 后台任务看：它用这个决定 deferral 是"会话期间一直攥着"还是"这次 Run 做完就放"。
+        /// 只置 0/1（单实例单通道），不累加 —— 平台在同一进程里换会话时先 Disconnect 再 Connect。
+        /// </summary>
+        private static int s_sessionLive;
+
+        internal static bool SessionLive => System.Threading.Volatile.Read(ref s_sessionLive) != 0;
 
         /// <summary>
         /// ★【1.0.89 · Docs/38 §11.7 / §十四】本进程内"上一次 <c>Connect</c> 走完了、且之后平台
@@ -479,6 +662,44 @@ namespace ClashUWP.Vpn
                 return;
             }
 
+            // 步 0.4 · ★【1.0.138.2 · 撤回 1.0.138.1 的 pre-start 那一拍】
+            //   1.0.138.0 真机：post-start 订阅抛 ArgumentException(0x80070057)，被 catch 兜住，会话照跑。
+            //   1.0.138.1 真机：把同一订阅提到 Start 之前 ⇒ VpnHost 在 Windows.Networking.Vpn.dll
+            //   里 0xc0000005 原生 AV（WER 1000，fault offset 0x83a9a，26100.9549），
+            //   平台随即以 628/ServerConnection 收场 —— 一眼看像"连不上外层服务器"，实为插件宿主崩了。
+            //   ⇒ 未 Start 的通道没有事件源，这一格在 Start 之前<b>不可碰</b>。
+            //   订阅只留在 post-start（下面步 5.x），且该把手缺省<b>开</b>（见 LocalSettings.DefaultActivityProbe：
+            //   DefaultActivityProbe = true；这里别写"缺省关"，1.0.143 已把这条注释改回来）。
+
+            // 步 0.5 · ★【1.0.138 · Docs/76 §五】数据面能力闸 —— 在<b>任何</b>会用到
+            //   Get/Append/Flush*PacketBuffer* 的动作之前问一次平台"这六员在不在"。
+            //   为什么要它：<c>TargetPlatformMinVersion=10.0.17763</c> 与那一族的引入版本
+            //   10.0.20348（contract v12）之间，清单承诺能装的机器上数据面<b>平台不保证存在</b>，
+            //   而它坏起来的形态不是报错，是"隧道装上但没有包"。
+            //   形状抄官方 sample 的 CheckAPIsExist（.local/ref/sample_VpnPlugin.cs:2001），
+            //   出口换成仓里既有的 <c>AbortOrThrow</c>；探针自己抛异常时 <b>fail-open</b>
+            //   （照旧连），因为"没问到"不等于"问到不在"——判据不可信就不动手。
+            PlatformCapability.CheckResult dataPlane = PlatformCapability.CheckDataPlane();
+            if (dataPlane.ProbeFaulted)
+            {
+                RollingLog.Warn("capability",
+                    $"能力探针自己失败，本次按旧行为继续（不据此拆连接）：{dataPlane.Describe()}");
+            }
+            else if (!dataPlane.DataPlanePresent)
+            {
+                RollingLog.Error("capability",
+                    "数据面成员缺席，本次不进入 Start：" + dataPlane.Describe());
+                try
+                {
+                    channel.LogDiagnosticMessage("ClashUWP: 数据面 API 不在此系统，终止连接: " + dataPlane.Describe());
+                }
+                catch { /* 日志出口偶尔不可用 */ }
+                LogSession($"evt=connect-abort stage=capability {dataPlane.Describe()}");
+                AbortOrThrow(channel, "VPN data-plane APIs not present");
+                return;
+            }
+            RollingLog.Info("capability", dataPlane.Describe());
+
             // 步 1 · 日志。【官方】LogDiagnosticMessage(String)："Writes a diagnostic message
             //        to the system log." —— 这是插件<b>唯一</b>的官方日志出口。
             channel.LogDiagnosticMessage("ClashUWP: 进入 Connect.");
@@ -490,6 +711,13 @@ namespace ClashUWP.Vpn
                        $"resident={(s_bridgeResident ? "复用常驻内核" : "全新内核")}");
             RollingLog.Info("connect", $"平台发起连接 #{s_connectCalls} " +
                        $"resident={(s_bridgeResident ? "复用常驻内核" : "全新内核")} pid={Environment.ProcessId}");
+
+            // ★【1.0.140 · Docs/82 §三.1】原生保险丝出声，位置必须在这一行之后、
+            //   本次 <c>Connect</c> 里<b>任何</b>原生调用之前 —— 下面紧挨着的步 2.5
+            //   （收尾旧会话）就会走 <c>DrainBridgeQueue</c> / <c>clash_bridge_stop</c>，
+            //   一旦真崩在原生里，本轮写的 begin 会盖掉上一轮的证据（要重算就白算了）。
+            //   读的是 <c>bridge-native.txt</c>（同步落盘、活过进程与重启），每进程最多一两句。
+            BridgeNativeFuse.ReportOnceIfAny();
 
             // 每次会话重新采样（进程级列表，不清就会拿上一轮的包糊这一轮的结论）。
             lock (s_sampleGate) { s_outSamples.Clear(); s_inSamples.Clear(); }
@@ -556,7 +784,11 @@ namespace ClashUWP.Vpn
             }
 
             channel.LogDiagnosticMessage(
-                $"ClashUWP: mtu={_config.Mtu} maxFrame={_config.MaxFrame} ip={_config.ClientIpV4}");
+                $"ClashUWP: mtu={_config.Mtu} maxFrame={_config.MaxFrame} ip={_config.ClientIpV4}" +
+                // ★【1.0.136】越界回落要出声。这一行在 Start 之前，所以"Start 之后就没走到
+                //   evt=start"的那一类失败也还能看到 profile 到底被折成了什么。
+                (string.IsNullOrEmpty(_config.FrameSizeNote)
+                    ? "" : $"（{_config.FrameSizeNote}）"));
 
             // 步 4 · 读插件开关 + 解析外层目标，然后把 transport <b>连</b>上。
             //   ★ AssociateTransport 已经在步 0 抢先做了（官方条文要求它排在所有平台 API 操作之前），
@@ -620,10 +852,31 @@ namespace ClashUWP.Vpn
                 //   档 0 时几个参数都不改变输出（逐字同 1.0.69），档 1/2 才动 dns/tun 块。
                 // ★【1.0.40 · DNS 可配】dns 覆盖是同一份改写的输入之一；总闸关时传 null，
                 //   改写器会把它写成"总闸关闭"而不是"无覆盖"，快照里分得清。
-                mihomoConfig = KernelConfig.Transform(rawConfig, AppSplit.Load(),
+                AppSplit split = AppSplit.Load();
+                mihomoConfig = KernelConfig.Transform(rawConfig, split,
                     LocalSettings.DnsConfigEnabled ? _dnsConfig : null,
                     LocalSettings.Ipv6, _ipv6PoolEffective,
                     out splitNote, out dnsNote);
+                // ★【1.0.138.6 · G9 验收】名单非空 ⇒ 在<b>本进程</b>跑一次只读归因探针。
+                //   【为什么只在非空时】空名单本功能整条不动配置（splitNote=无名单），没有可验的东西，
+                //     ⇒ 默认路径与 1.0.138.5 逐字相同，零额外动作。
+                //   【为什么不需要新的把手】它全程只读（不发请求、不动路由、不碰会话、不开监听），
+                //     而"要不要动这条功能"已经由用户写名单这个动作表达了；
+                //     口径同 1.0.138 那批只读观察位（AppId 采样、Activity 探针）——
+                //     只读观察不另开开关，开开关的是<b>动作臂</b>。
+                //   【为什么 fire-and-forget】Connect 是平台拨号路径上的同步回调，
+                //     把"扫几千个句柄"压进去等于拿建连时间换诊断（Docs/43 §三.3 那类无界挂起面不给它加格）。
+                //     代价是这一格可能比快照晚到 ⇒ 晚到时原样印"(探测中)"，不猜、不空着。
+                if (!split.IsEmpty)
+                {
+                    _appSplitProbeNote = "(探测中)";
+                    _ = System.Threading.Tasks.Task.Run(() =>
+                    {
+                        string note = ProcessLookupProbe.Run();
+                        _appSplitProbeNote = note;
+                        RollingLog.Info("appsplit-probe", note);
+                    });
+                }
             }
             else
             {
@@ -632,6 +885,7 @@ namespace ClashUWP.Vpn
                 mihomoConfig = rawConfig;
                 splitNote = "fakeIp=0 → 整份改写关闭，名单未注入";
                 dnsNote = "fakeIp=0 → 整份改写关闭，DNS 覆盖未应用";
+                _appSplitProbeNote = "(未跑：fakeIp=0 时本功能整条不动配置)";
             }
             _splitNote = splitNote;
             _dnsNote = dnsNote;
@@ -758,6 +1012,10 @@ namespace ClashUWP.Vpn
             //   namespaceScope         : "the list of name prefixes ... including its DNS and proxy servers"（NRPT）
             //   mtuSize        ★       : "should be configured to be at most 1400"；也是 Receive 池 buffer 大小
             //   maxFrameSize   ★       : "should be <= 1500"；也是 Send 池 buffer 大小
+            //     ★【1.0.136】这两格合法的<b>区间</b>不止上界：mtu 还有 IPv6 的 1280 下界，
+            //       maxFrame 的下界跟着 mtu 走（官方 Remarks 那句 mtu &lt; maxFrame）。
+            //       区间、缺省、越界回落与出声全在 <see cref="VpnPluginConfig.ParseFrameSizes"/> 一处，
+            //       这里只把已经折好的 <c>_config.Mtu / _config.MaxFrame</c> 交出去。
             //   第 8 位（V2 官方名 reserved）: 条文只写 "Reserved." ⇒ 传 false。
             //     注意 <c>optimizeForLowCostNetwork</c> 是 <b>V1 Start 的同位参数名</b>，
             //     语义（旧网络收费、新低成本网络可用时再触发 connect()）在 V2 已随重命名废弃，
@@ -777,7 +1035,9 @@ namespace ClashUWP.Vpn
             //      smaller than the maxFrameSize."
             //
             // ⚠️ sample 这里写的是 mtuSize=1500 / maxFrameSize=1501，<b>两个都违规</b>。
-            //    本实现按官方上限取 1400 / 1500。
+            //    本实现取 <see cref="VpnPluginConfig.DefaultMtu"/> / <see cref="VpnPluginConfig.DefaultMaxFrame"/>
+            //    （1400 / 1500），并且这两个值不是在这里选的 —— 区间与回落见
+            //    <see cref="VpnPluginConfig.ParseFrameSizes"/>，这里只交已经折好的 _config。
             try
             {
                 // Start 之前先挂上静态 GC 根：平台在 Start 内部持有并使用 transport，
@@ -862,10 +1122,30 @@ namespace ClashUWP.Vpn
                 //   1/2 → 传一个只含「本包 + SplitRouting」的 assignment。
                 VpnTrafficFilterAssignment? selfFilter = BuildSelfSplitFilter();
 
+                // ★【1.0.138 · Docs/76 §三.12】第三参 <c>vpnInterfaceId</c>：缺省仍是 <c>null</c>
+                //   （Docs/09 §B4 判定的合规旧行为）。只有手改 <c>tunnelInterfaceId</c> 才换。
+                //   非法值的处置是"出声 + 回落 null"，不是抛：这一格不是功能开关，
+                //   判错的代价只是"接口标识不是你想要的那个"，不该把一次拨号拦下来。
+                VpnInterfaceId? ifaceId = null;
+                if (LocalSettings.TunnelInterfaceId.Length > 0)
+                {
+                    if (InterfaceIdSpec.TryParse(LocalSettings.TunnelInterfaceId, out byte[] raw))
+                    {
+                        ifaceId = new VpnInterfaceId(raw);
+                        RollingLog.Info("start", "vpnInterfaceId=" + InterfaceIdSpec.Format(raw));
+                    }
+                    else
+                    {
+                        RollingLog.Warn("start",
+                            $"tunnelInterfaceId 不是 8 字节接口标识（应为 xxxx:xxxx:xxxx:xxxx 或 16 位十六进制）" +
+                            $"⇒ 本次仍传 null：「{LocalSettings.TunnelInterfaceId}」");
+                    }
+                }
+
                 channel.StartWithTrafficFilter(
                     ipv4,                                  // assignedClientIPv4list
                     ipv6,                                  // assignedClientIPv6list ★ G7：arm=0 → null（同 1.0.69）
-                    null,                                  // vpnInterfaceId
+                    ifaceId,                               // vpnInterfaceId ★ 空→null（逐字旧行为）
                     routes,                                // routeScope（含节点 /32 排除）
                     domains ?? new VpnDomainNameAssignment(), // namespaceScope：★ 这里传的是<b>空 assignment 对象</b>，不是 null（"null 对象=不发 NRPT"是旧注释的误述，见 Docs/09 C3；空对象与 null 的语义差别在 trafficFilter 那一路已实测过 ⇒ 本项属未验证）
                     _config.Mtu,                           // mtuSize      ★ ≤ 1400
@@ -876,6 +1156,7 @@ namespace ClashUWP.Vpn
                     selfFilter);                           // trafficFilterAssignment ★ 0=**null**，1/2=本包分流
 
                 _started = true;
+                System.Threading.Volatile.Write(ref s_sessionLive, 1);
                 // ★ 1.0.26（T4）：以下计数全部改成 Interlocked.Exchange 归零，与写侧的
                 //   Interlocked.Increment/Add 同一口径。为什么值得改：这些字段在
                 //   <c>_started = true</c> 之后<b>立刻</b>可能被平台线程写（Encapsulate 只认
@@ -922,6 +1203,17 @@ namespace ClashUWP.Vpn
                 Interlocked.Exchange(ref _lastKeepAliveTick, 0);
                 Interlocked.Exchange(ref _sessionStartTick, Environment.TickCount64);
 
+                // ★【1.0.138 · §三.2】流首包归属：每会话归零 + 把把手快照成静态量。
+                //   上限在这里取<b>一次</b>：热路径每包都读 <c>LocalSettings.AppIdSample</c>
+                //   就是让"会话中途手改文件"能换掉采样口径 —— 那种中途换档最难归因
+                //   （口径同本方法上方那句"档位只读一次"，见 Encapsulate 里的 mode）。
+                Interlocked.Exchange(ref _flowAppIdPresent, 0);
+                Interlocked.Exchange(ref _flowAppIdNull, 0);
+                Interlocked.Exchange(ref _flowAppSampleTaken, 0);
+                Interlocked.Exchange(ref s_flowAppErrorLogged, 0);
+                s_appIdSampleCap = LocalSettings.AppIdSample;
+                lock (s_sampleGate) { s_flowAppSamples.Clear(); }
+
                 // 注意：这里不能 .ToArray() —— 本工程里 Windows.Storage.Streams 的
                 //   WindowsRuntimeBufferExtensions 把 ToArray 抢成了 IBuffer 专属扩展，
                 //   对 IEnumerable<string> 直接编译失败（CS1929）。string.Join 本身吃 IEnumerable 就够。
@@ -945,12 +1237,25 @@ namespace ClashUWP.Vpn
                            $"dnsInTunnel={(LocalSettings.DnsIntoTunnel ? 1 : 0)} ipv6={LocalSettings.Ipv6} " +
                            $"dnsCfg={(_dnsConfig.IsEmpty ? "none" : _dnsConfig.Entries.Count + "项")} " +
                            $"fakePool={_dnsConfig.FakeIpRoute} " +
-                           $"nodeExcl={_nodeExclusions.Count} mtu={_config.Mtu}");
+                           $"nodeExcl={_nodeExclusions.Count} mtu={_config.Mtu}" +
+                           // ★【1.0.136 · 出声】profile 里的 mtu/maxFrame 被夹过或回落过时才有这一段
+                           //   （空 = 一个字节没动）。只在尾部追加，不动既有列的顺序与名字。
+                           (string.IsNullOrEmpty(_config.FrameSizeNote)
+                               ? "" : $" mtuNote=[{_config.FrameSizeNote}]"));
                 RollingLog.Info("session", "L3 隧道接口已建立：" +
                            $"includeMode={LocalSettings.IncludeMode} " +
                            $"include=[{string.Join(",", includeUsed)}] " +
                            $"ipv6={LocalSettings.Ipv6} v6include=[{string.Join(",", Ipv6InclusionRoutes())}] " +
                            $"outer={_outerTargetUsed}:{LocalSettings.OuterPort} mtu={_config.Mtu}");
+
+                // 步 6.9 · ★【1.0.138 · Docs/76 §三.6/§三.7】两条会话级观察位。
+                //   放在 Start 成功之后、起桥之前：
+                //     · <c>PlugInContext</c> 要在<b>任何</b>可能读它的动作之前装上；
+                //     · <c>ActivityStateChange</c> 订阅在起桥前 —— 桥一跑起来就开始注包，
+                //       晚订阅会漏掉最早的 active 边沿，而那一条正是"批量/收尾"设计的输入。
+                ArmSessionSlot(channel);
+                // ★【1.0.138.2】唯一的订阅点：必须在 Start 成功之后（Start 之前那一拍会把宿主崩掉）。
+                ArmActivityProbe(channel);
 
                 // 步 7 · ★ 启动 mihomo 进程内数据面（路线 A）。
                 //   必须在 Start 之后：bridge 一旦跑起来，回程泵就会往这个 channel 注包。
@@ -1047,6 +1352,18 @@ namespace ClashUWP.Vpn
                 RollingLog.Error("start-failed",
                     (_started ? "Start 已成功，异常出在后续步骤（桥 FailFast / 看门狗）"
                               : "StartWithTrafficFilter 失败"), ex);
+
+                // ★【1.0.138 · Docs/76 §三.10 / 1.0.138.2 订正调用形状】
+                //   <c>ActivateForeground</c> 只在 <c>else</c> 那一支（<c>_started==true</c>）
+                //   调用，位置见下方：数据面闸已关、泵已摘、桥已按常驻开关收好之后，
+                //   平台会话仍在 —— 那才是"只欠用户点一下"的形状。Start 失败那一支不能挂：
+                //   接口都没建起来，弹前台只会把一次普通失败变成"应用自己跳出来"。
+                //   为什么不能留在这里（1.0.138.0/1 的写法）：这条调用是同步的且只能在
+                //   <c>IVpnPlugin.Connect</c> 里调；扔进线程池会让它活过 Connect 的返回，
+                //   平台随即按"outside of Connect"判失败。理由与代价全在
+                //   <see cref="TryActivateForegroundForUserRetry"/> 的注释里。
+                //
+                // ─── 下面是数据面与桥的收尾（失败后必须做的事，与弹不弹前台无关）───
                 // Start 失败 ⇒ 不会有 Disconnect 来收尾。摘掉本连接的泵是必须的
                 // （它还挂在刚失败的 channel 上）。桥本身是否停，取决于常驻开关：
                 //   · 常驻开 → 留着。"同进程第二次 Start 之后 TLS 回不来"就是销毁/重建
@@ -1060,7 +1377,31 @@ namespace ClashUWP.Vpn
                     if (!LocalSettings.ResidentBridge)
                     {
                         try { s_boundIfaceSnapshot = MihomoBridge.BoundInterface(); } catch { }
-                        MihomoBridge.clash_bridge_stop();
+                        // ★【1.0.140 · Docs/82 §三.1】失败收尾里的这一次 stop：从前是无预算裸调，
+                        //   而且它跑在 <c>Connect</c> 的 <b>catch</b> 里 —— 卡住 = 连"回话给平台"
+                        //   （下面的 TerminateConnection / rethrow）都发不出去。现在给 5 s，
+                        //   出预算就弃用那条线程继续收尾。★ 状态位<b>照旧清成假</b>（与改动前一致）：
+                        //   这条路上"下一次冷启动"是最安全的动作，且 Go 侧的 already started
+                        //   会兜住"其实还活着"。记的只是"这次 stop 到底回没回"。
+                        BridgeNativeFuse.Begin(BridgeNativeFuse.SegStopTeardown);
+                        var catchStopSw = System.Diagnostics.Stopwatch.StartNew();
+                        bool catchStopRan = TryRunNative(MihomoBridge.clash_bridge_stop,
+                            NativeStopBudgetMs, out int catchStopRc);
+                        if (!catchStopRan)
+                        {
+                            if (catchStopRc == -98)
+                                BridgeNativeFuse.Hang(BridgeNativeFuse.SegStopTeardown,
+                                    $"budget={NativeStopBudgetMs}ms");
+                            else
+                                BridgeNativeFuse.Throw(BridgeNativeFuse.SegStopTeardown, "managed-exception");
+                            RollingLog.Warn("bridge-native",
+                                $"evt=teardown-stop-{(catchStopRc == -98 ? "hang" : "throw")} " +
+                                $"失败收尾里的 clash_bridge_stop {(catchStopRc == -98 ? "超预算 " + NativeStopBudgetMs + "ms 未返回" : "抛托管异常")}，" +
+                                "弃用该线程继续收尾（状态位仍按旧行为清成假）");
+                        }
+                        else
+                            BridgeNativeFuse.Done(BridgeNativeFuse.SegStopTeardown,
+                                $"rc={catchStopRc} ms={catchStopSw.ElapsedMilliseconds}");
                         s_bridgeResident = false;
                         s_kernelStarted = false;
                         s_bridgeKernelV6 = false;
@@ -1118,6 +1459,15 @@ namespace ClashUWP.Vpn
                     //   桥 FailFast 伪装成 Start 失败 —— 那正是 Docs/09 C4 记过的坑。
                     //   幂等：<c>Disconnect</c> 真来了再置一次同样的值，无副作用。
                     _started = false;
+                    // 这次 Connect 已经失败并主动请求收尾 ⇒ 不是"会话在跑"，deferral 不必为它攥着。
+                    System.Threading.Volatile.Write(ref s_sessionLive, 0);
+                    // ★【1.0.138.2 · 生命周期】弹前台必须<b>同步</b>排在这里：
+                    //   ① 数据面闸已关、泵已摘、桥已收 —— 等用户点的时候不再往死内核里塞包；
+                    //   ② 平台会话还在（收尾排在这次调用之后），<c>ActivateForeground</c> 才有对象可谈；
+                    //   ③ 它是<b>同步</b>的，而且官方只许在 Connect 里调 ⇒ 不能扔线程池（见方法注释）。
+                    //   代价：打开这一格 = 这次失败的 Connect 会等用户回执（平台约 10 分钟才取消）——
+                    //   这正是 <c>activateForeground</c> 缺省为 0 的原因（Docs/78 §十二）。
+                    TryActivateForegroundForUserRetry(channel);
                     RequestPostStartTeardown("post-start 异常 " + ex.GetType().Name);
                 }
 
@@ -1430,6 +1780,7 @@ namespace ClashUWP.Vpn
                         byte[] packet = buffer.Buffer.ToArray();
                         int length = (int)buffer.Buffer.Length;
                         Interlocked.Increment(ref _encapsulatedPackets);
+                        System.Threading.Volatile.Write(ref _lastEncapTick, Environment.TickCount64);
                         Interlocked.Add(ref _outBytes, length);
                         Interlocked.Increment(ref _encapEnumerated);
                         Interlocked.Increment(ref _sendBuffersLeft);
@@ -1469,11 +1820,21 @@ namespace ClashUWP.Vpn
                 VpnPacketBuffer buffer = packets.RemoveAtBegin();
                 handled++;
 
+                // ★【1.0.138 · §三.2】摘到手就顺手读一次流首包归属（内部先比上限，
+                //   采满之后本行的代价只剩一次 Volatile 比较）。
+                //   ★ 位置在<b>归还之前</b>是刻意的：TryReturnSendBuffer 之后 buffer
+                //   已经交还平台池，属性还能不能读没有条文保证 —— 别把结论建在"运气好没被复用"上。
+                SampleFlowAppId(buffer);
+                // ★【1.0.138 · §三.14】同一时刻只读一次"这一帧该走哪个传输"的两个位。
+                //   零副作用：不写、不改列表、不碰归还路径，只记一行"预期 vs 实测"。
+                SampleTransportHint(buffer);
+
                 // IBuffer.Length 是本包有效长度；Capacity 是池化 buffer 的容量（= mtuSize）。
                 byte[] packet = buffer.Buffer.ToArray();
                 int length = (int)buffer.Buffer.Length;
 
                 Interlocked.Increment(ref _encapsulatedPackets);
+                System.Threading.Volatile.Write(ref _lastEncapTick, Environment.TickCount64);
                 // ★ 1.0.66：状态通知的"上行"就取这里（隧道 L3 原始包长，不含外层封装）。
                 Interlocked.Add(ref _outBytes, length);
 
@@ -1957,8 +2318,14 @@ namespace ClashUWP.Vpn
         ///     <c>dataface-sessions.txt</c> 的机器契约（<c>CountConnectsSinceAsync</c> 要按
         ///     前 19 字符取时间戳、按 <c>evt=connect-begin</c> 数重拨）。
         /// </summary>
-        internal string DatafaceCounters() =>
-            $"encap={_encapsulatedPackets} inj={_injectedPackets} ka={_keepAlives} " +
+        internal string DatafaceCounters()
+        {
+            long now = Environment.TickCount64;
+            long baseTick = System.Threading.Volatile.Read(ref _sessionStartTick);
+            long encapTick = System.Threading.Volatile.Read(ref _lastEncapTick);
+            long injectTick = System.Threading.Volatile.Read(ref _lastInjectTick);
+
+            return $"encap={_encapsulatedPackets} inj={_injectedPackets} ka={_keepAlives} " +
             $"calls={_encapsulateCalls} seen={_encapListItemsSeen} max={_encapListSizeMax} enum={_encapEnumerated} " +
             $"ret={_sendBuffersReturned}/{LocalSettings.EncapReturn} retFail={_sendReturnFailures} " +
             $"flush={_sendBuffersFlushed} reapp={_sendBuffersReappended} " +
@@ -1968,7 +2335,22 @@ namespace ClashUWP.Vpn
             $"rxflush={System.Threading.Volatile.Read(ref s_receiveBuffersFlushed)} " +
             $"decap={_decapsulateCalls} kaOrphan={_keepAliveOrphanBuffers} " +
             $"takeFail={System.Threading.Volatile.Read(ref s_takeSendFailures)} " +
-            $"big={s_oversizedPackets} drop={_nonUnicastDropped}";
+            $"big={s_oversizedPackets} drop={_nonUnicastDropped} " +
+            $"quiet={QuietSeconds(now, baseTick, encapTick)}s/{QuietSeconds(now, baseTick, injectTick)}s";
+        }
+
+        /// <summary>
+        /// 某一侧「已经静默多少秒」：<paramref name="lastTick"/> 从未写过（0）时按会话起点算
+        /// —— 语义是"这条会话开到现在一次包都没经过"，而不是"从来不静默"。
+        /// 夹掉负值：TickCount64 跨进程/时钟调整后不该在心跳里印出 <c>quiet=-3s</c>。
+        /// </summary>
+        private static long QuietSeconds(long now, long baseTick, long lastTick)
+        {
+            long t = lastTick != 0 ? lastTick : baseTick;
+            if (t == 0) return 0;
+            long s = (now - t) / 1000;
+            return s < 0 ? 0 : s;
+        }
 
 
         // ────────────────────────────────────────────────────────────────────
@@ -1989,6 +2371,8 @@ namespace ClashUWP.Vpn
             // ★ <c>_started</c> 抢在第一行置假：泵的三个门闩里它就是"别再往这条通道注包"的信号，
             //   放在收尾中间意味着异常一抛、泵还在对一条正在拆的通道注入。
             _started = false;
+            // ★ 会话级开关同步落 0：S3 的 deferral 从这里起不再需要为这条会话攥着。
+            System.Threading.Volatile.Write(ref s_sessionLive, 0);
 
             // ★【1.0.89 · Docs/38 §十四】平台既然回调了 Disconnect，这条会话就"死过一次"了：
             //   下一次 Connect 是<b>全新建连</b>、不再算重连 ⇒ <see cref="AbortConnectionAttempt"/>
@@ -2029,6 +2413,11 @@ namespace ClashUWP.Vpn
 
                 // 诊断文件也放进 finally：内部异常那一路同样要留下数据面终值。
                 try { WriteDatafaceSnapshot(); } catch { /* 写不了就算了 */ }
+
+                // ★ 会话结束 = S3 后台任务的任务做完：把会话期间一直攥着的 deferral 放掉。
+                //   放在 Stop 之后：通道已经拆了，宿主再被挂起不会伤到数据面。
+                try { VpnBackgroundTask.ReleaseDeferrals("平台回调 Disconnect"); }
+                catch (Exception exDef) { RollingLog.Warn("disconnect", "释放后台 deferral 异常: " + exDef.Message); }
             }
         }
 
@@ -2038,6 +2427,17 @@ namespace ClashUWP.Vpn
         /// </summary>
         private void DisconnectCore(VpnChannel channel)
         {
+            // ★【1.0.138.2 · 生命周期】退订必须<b>第一句</b>，不能排在下面各 Stop 之后：
+            //   这里每个 Stop 都是会抛的第三方收尾（P/Invoke、事件退订、落盘），
+            //   前面只要有一句抛出去，排在后面的退订就永远不执行 —— 下一轮 Connect
+            //   会带着"上一轮的订阅还在"进场（同一进程复用时的真实形状）。
+            //   退订本身只是判空 + 一次包了 try 的 -=，放在最前不挡任何收尾；
+            //   少掉的"idle 边沿仍在借 buffer"那条告警不丢信息：rxpend 已进
+            //   evt=disconnect 行与 dataface-plugin.txt 快照。
+            //   带上 channel：平台不保证回调顺序（Docs/43），迟到送进来的"旧通道 Disconnect"
+            //   不能把<b>新已经期会话</b>的订阅退掉。
+            DisarmActivityProbe(channel);
+
             // ★ 平台已发起收尾 ⇒ 看门狗立刻停，避免它和平台同时拆（它会看到"探针不通"，
             //   而那时拆隧道是正常收尾，不是黑洞）。
             SessionWatchdog.Stop("平台回调 Disconnect");
@@ -2054,6 +2454,8 @@ namespace ClashUWP.Vpn
             // ★【1.0.66】状态通知同样要撤：它讲的就是"隧道正在跑"，
             //   会话都结束了还留着，就是一条永久谎报（通知中心里显示已连接、其实接口早没了）。
             StatusToast.Stop("平台回调 Disconnect");
+
+            // 活动边沿订阅已在<b>本方法第一句</b>退掉（见那里的注释：这里每一步都会抛）。
 
             // ★ 会话日志：活多久、收了多少包、平台索取过几次 keep-alive。
             //   828 到底是"平台拆通道不回调"还是"回调了我们自己收尾"，就看这一行
@@ -2141,7 +2543,29 @@ namespace ClashUWP.Vpn
                 }
                 else
                 {
-                    MihomoBridge.clash_bridge_stop();
+                    // ★【1.0.140 · Docs/82 §三.1】与 Connect catch 那一支同形：给 5 s 预算 + 保险丝。
+                    //   这条路上的"卡死"从前会把 <c>Disconnect</c> 回调整个占住（锁在手里、
+                    //   <c>channel.Stop()</c> 与快照写在 finally 里，永远走不到）。
+                    BridgeNativeFuse.Begin(BridgeNativeFuse.SegStopDisconnect);
+                    var discStopSw = System.Diagnostics.Stopwatch.StartNew();
+                    bool discStopRan = TryRunNative(MihomoBridge.clash_bridge_stop,
+                        NativeStopBudgetMs, out int discStopRc);
+                    if (!discStopRan)
+                    {
+                        if (discStopRc == -98)
+                            BridgeNativeFuse.Hang(BridgeNativeFuse.SegStopDisconnect,
+                                $"budget={NativeStopBudgetMs}ms");
+                        else
+                            BridgeNativeFuse.Throw(BridgeNativeFuse.SegStopDisconnect, "managed-exception");
+                        RollingLog.Warn("bridge-native",
+                            $"evt=disconnect-stop-{(discStopRc == -98 ? "hang" : "throw")} " +
+                            $"断开收尾里的 clash_bridge_stop {(discStopRc == -98 ? "超预算 " + NativeStopBudgetMs + "ms 未返回" : "抛托管异常")}，" +
+                            "弃用该线程继续收尾（状态位仍按旧行为清成假）");
+                        channel.LogDiagnosticMessage("ClashUWP: 停桥未正常返回，继续收尾。");
+                    }
+                    else
+                        BridgeNativeFuse.Done(BridgeNativeFuse.SegStopDisconnect,
+                            $"rc={discStopRc} ms={discStopSw.ElapsedMilliseconds}");
                     s_bridgeResident = false;
                     s_kernelStarted = false;
                     s_bridgeKernelV6 = false;
@@ -2170,6 +2594,11 @@ namespace ClashUWP.Vpn
                 $"Bridge={_bridgeDiag}\r\n" +
                 $"BoundIface={s_boundIfaceSnapshot}\r\n" +
                 $"ResidentBridge={LocalSettings.ResidentBridge}\r\n" +
+                // ★【1.0.138 · Docs/76 §五】能力闸的结论进档案。判据行的本体只在
+                //   <see cref="PlatformCapability.CheckResult.Describe"/> 里有一份，
+                //   这里直接印它 —— 不再抄第二份"缺哪些成员"的真值表。
+                //   "未查"是有效值：它意味着这次会话压根没跑到 Connect（例如只起了内核没拨号）。
+                $"DataPlane={(PlatformCapability.Last?.Describe() ?? "未查")}\r\n" +
                 $"DnsIntoTunnel={LocalSettings.DnsIntoTunnel} ({string.Join(",", EffectiveNrptDnsServers())}) " +
                 $"nrpt={(_dnsConfig.Has("nrpt-dns") ? "dns-config 覆盖" : "profile")}\r\n" +
                 // ★【1.0.40 · DNS 可配】内核侧覆盖的结果：应用几项、跳过什么、拒绝了什么。
@@ -2184,11 +2613,23 @@ namespace ClashUWP.Vpn
                 $"Routes={_routePlanNote}\r\n" +
                 $"NodeExclusions={(_nodeExclusions.Count)} switch={(LocalSettings.NodeExclusions ? "on" : "off")} 宿主路由(v4/32·v6/128)\r\n" +
                 $"SelfSplitTunnel={_selfSplitFilterInfo}\r\n" +
+                // ★【1.0.138 · §三.7/§三.6】两条观察位的现场。
+                //   slot 那一格是"平台认不认这个槽"的一手读数（未装/同一对象/换对象/抛），
+                //   activity 那一格是"事件到底给不给边沿"的读数（含重复边沿数 ——
+                //   dup&gt;0 是个真发现：条文说的是"changed"，重复上报就是投影在重放）。
+                $"SessionSlot={_slotNote}\r\n" +
+                $"Activity={_activityNote} edges={System.Threading.Volatile.Read(ref _activityEdges)} " +
+                $"dup={_activityDuplicate} last={System.Threading.Volatile.Read(ref _lastActivityState)}\r\n" +
                 // ★【1.0.35 · G9/G5】两行新证据。G9 最容易失败的形态是"名单存下了、
                 //   内核配置里却没有那几行"（rules 块缺失/行内写法/fakeIp 总闸关闭三种静默路径），
                 //   G5 最容易失败的形态是"控制器在包内根本不可达"（Docs/12 §8 那条未验前提）——
                 //   两条都必须能在这一份档案里当场分辨，不能只活在滚动日志的时间轴里。
                 $"AppSplit={_splitNote}\r\n" +
+                // ★【1.0.138.6 · G9 验收】归因探针在<b>本进程</b>的读数（详见 _appSplitProbeNote 注释）。
+                //   这一格决定这条功能是不是"存得下、注得进、但永远不命中且不报错"：
+                //   注入成功而这里读不到别人的路径，就是沙箱挡在归因那一步，规则层必然静默不命中。
+                //   与 <c>AppSplit=</c> 分两行是因为读取方按逐字前缀匹配（<c>AppSplitStore.LastInjectionAsync</c>）。
+                $"AppSplitProbe={_appSplitProbeNote}\r\n" +
                 $"SessionReset={SessionReset.LastNote}\r\n" +
                 // ★【1.0.38 · G6】跟随网络的两行证据：
                 //   NetFollow = 最近一次评估（事件名 / 指纹变没变 / bound_iface 前后值 / 动作），
@@ -2238,9 +2679,24 @@ namespace ClashUWP.Vpn
                 $"KeepAliveOrphanBuffers={_keepAliveOrphanBuffers}\r\n" +
                 $"InjectFailures={s_injectFailures} InjectFirstError={s_injectFirstError}\r\n" +
                 $"NonUnicastDropped={_nonUnicastDropped}\r\n" +
+                // ★【1.0.138 · §三.2】流首包归属的三态读数。
+                //   <c>present=0 null&gt;0</c> ⇒ 平台在 AppContainer 里<b>不给</b> AppId
+                //   （Docs/76 §八.2 那条未验问题的答案）；<c>present&gt;0</c> ⇒ 可以给，
+                //   具体哪一型看 tun-sample.txt 的第三段。
+                //   <c>cap=0</c> 是"这一格被关掉了"，与"关不掉/读不出"必须能分开读，
+                //   所以四个数一起印，不印成一条布尔。
+                $"FlowAppId present={_flowAppIdPresent} null={_flowAppIdNull} " +
+                $"sampled={_flowAppSampleTaken} cap={s_appIdSampleCap}\r\n" +
                 $"IpChecksumFixed={_ipChecksumFixed}\r\n" +
                 $"TransportChecksumFixed={_transportChecksumFixed}\r\n" +
                 $"OversizedDropped={s_oversizedPackets}\r\n" +
+                // ★【1.0.136】第一个被丢的超 MTU 包长什么样（历次实测恒为空 = 这一支从未触发）。
+                $"OversizedFirst={s_oversizedFirst}\r\n" +
+                // ★【1.0.136 · MTU 单一来源的落点证据】接口 MTU、帧长、桥的 mtu 入参三者
+                //   必须同源；事后对着这一行和 BridgeMtu 那行看有没有分叉。
+                //   FrameSizeNote 非空 = profile 里的值被夹过或回落过（越界出声）。
+                $"Mtu={_config.Mtu} MaxFrame={_config.MaxFrame} BridgeMtu={s_lastBridgeMtu} " +
+                $"FrameSizeNote={_config.FrameSizeNote}\r\n" +
                 $"EchoReplies={_echoReplies}\r\n" +
                 $"Unknown={_unknownPackets}\r\n" +
                 // ★ 日志自身的健康度也进快照。滚动日志在队列满时是<b>故意丢行</b>的
@@ -2365,6 +2821,31 @@ namespace ClashUWP.Vpn
                     RollingLog.Warn("bridge-start", "写 SKIP_SYSTEM_IPV6_CHECK 失败: " + ex.Message);
                 }
 
+                // ★【1.0.139.2 · 分步出声】1.0.139.0 装机那一轮，宿主进程在
+                //   「bridge-start … 设 SKIP_SYSTEM_IPV6_CHECK=1」这一行之后消失，
+                //   而下一行「本进程首次启动桥 …」始终没出现（健康轮里两行相隔 &lt;1 s，
+                //   再下一行是 clash_bridge_start 返回 rc=0）。中间恰好三段：
+                //     A 停桥重建判断（只有 s_bridgeResident 才可能真调 clash_bridge_stop）
+                //     B DrainBridgeQueue —— 对 clash_bridge.dll 的原生 get_packet 循环
+                //     C Fingerprint（纯托管，不可能打死进程，但要能证明"过了 B"）
+                //   这三段本来一行都不出声，所以崩在哪一段读不出来。下面每段进/出各一行：
+                //   **只见进、不见出 ⇒ 钉死在那一段**；出带耗时。
+                //   判据行（filter arm=…）与既有行格式一概不动。
+                //   ★ 每条<b>进</b>行后面都跟一次 <c>RollingLog.Flush(30)</c>，这不是随手加的：
+                //     RollingLog 是<b>异步批量</b>落盘（单工作线程、每批 ≤64 行、最长 200 ms 才刷一次，
+                //     类注释自记"进程被直接杀掉时的损失窗口 ≤ 200 ms"）。三段之间只隔几毫秒，
+                //     硬死时（原生 AV 直接终结进程）这一批很可能整批没落盘 ⇒ 进线一起丢，
+                //     "缺哪一行"就读不出来 —— 那就白加这一批了。Flush 只在<b>进</b>行后调，
+                //     出/正常行仍走批量（不给正常路径加磁盘等待）。
+                //     代价说明白：这里在平台 <c>Connect</c> 回调线程上有 ≤30 ms 的有界等待，
+                //     违反 RollingLog 注释里"不要在平台同步回调里调 Flush"。选它是因为
+                //     同一个方法本来就已经在同步等：transport <c>ConnectAsync</c> 3 s、
+                //     <c>clash_bridge_start</c> 20 s —— 30 ms 不是新的阻塞形状，
+                //     且<b>只用于读数</b>，不改任何分支/顺序/参数。
+                RollingLog.Info("bridge-step",
+                    $"step=A 进 停桥重建判断 resident={B01(s_bridgeResident)} arm={LocalSettings.Ipv6} kernelV6={B01(s_bridgeKernelV6)}");
+                RollingLog.Flush(30);
+
                 // ★【1.0.70 · G7】常驻栈的地址族是 Start 时定死的，热重载改不了
                 //   （理由见 <see cref="s_bridgeKernelV6"/>）。目标档 2 而常驻栈没有 v6
                 //   时先 Stop 再全量 Start —— 这是 <c>residentBridge=0</c> 每次断开都在走
@@ -2375,15 +2856,43 @@ namespace ClashUWP.Vpn
                 {
                     RollingLog.Info("bridge-start",
                         "ipv6 档 0/1 → 2：常驻内核的 gvisor 栈没有 v6，停桥重建（Stop → Start）");
-                    try
+                    // ★【1.0.140 · Docs/82 §三.1】这一次 stop 从前是<b>同步裸调 + 托管 catch</b>：
+                    //   兜得住 DllNotFound/SEH，兜不住原生 AV 与 Go runtime exit（那两种直接把宿主
+                    //   带走，平台就在条 profile 上留下 transport 占用 = 僵尸条目），也兜不住"不返回"。
+                    //   现在：出预算/抛异常都<b>不再往下走 Start</b> —— 因为"弃用的线程可能还卡在
+                    //   原生 stop 里"这件事让"紧接着调 start"变成两个原生调用同时活着，形状未知。
+                    //   状态位也<b>不动</b>（旧写法在 catch 之后照样把三个位清成真）：s_bridgeResident
+                    //   保持 true ⇒ 下一轮 :2935 那个分支走"复用常驻"、不再冷启动；
+                    //   下一轮 <c>step=A</c> 的 <c>resident=</c> 读数因此仍是"上次没停在保证的地方"，
+                    //   这正是 §九.四 窗口要读的东西。
+                    BridgeNativeFuse.Begin(BridgeNativeFuse.SegStop);
+                    var stopSw = System.Diagnostics.Stopwatch.StartNew();
+                    bool stopRan = TryRunNative(MihomoBridge.clash_bridge_stop,
+                        NativeStopBudgetMs, out int stopRc);
+                    if (!stopRan && stopRc == -98)
                     {
-                        int stopRc = MihomoBridge.clash_bridge_stop();
-                        RollingLog.Info("bridge-start", $"为重建 v6 栈调用 clash_bridge_stop rc={stopRc}");
+                        BridgeNativeFuse.Hang(BridgeNativeFuse.SegStop, $"budget={NativeStopBudgetMs}ms");
+                        string msg = $"clash_bridge_stop 超预算 {NativeStopBudgetMs}ms 未返回，本次不起新桥（弃用该线程）";
+                        RollingLog.Error("bridge-start", msg);
+                        channel.LogDiagnosticMessage("ClashUWP: mihomo " + msg);
+                        _bridgeDiag = msg;
+                        return;
                     }
-                    catch (Exception ex)
+                    if (!stopRan)
                     {
-                        RollingLog.Error("bridge-start", "为重建 v6 栈停桥抛异常: " + ex.Message, ex);
+                        // 托管异常：与旧 catch 同一出口形状，但这次不再假装"已停" ——
+                        //   三个状态位原样留着（旧写法清了，清完下一轮走冷启动，而 Go 侧可能还活着）。
+                        BridgeNativeFuse.Throw(BridgeNativeFuse.SegStop, "managed-exception");
+                        RollingLog.Error("bridge-start",
+                            $"为重建 v6 栈停桥抛托管异常（{NativeStopBudgetMs}ms 预算内返回的异常），" +
+                            "本次不起新桥，状态位不动");
+                        _bridgeDiag = "为重建 v6 栈停桥抛异常，本次不起新桥";
+                        return;
                     }
+                    BridgeNativeFuse.Done(BridgeNativeFuse.SegStop,
+                        $"rc={stopRc} ms={stopSw.ElapsedMilliseconds}");
+                    RollingLog.Info("bridge-start",
+                        $"为重建 v6 栈调用 clash_bridge_stop rc={stopRc} 用时={stopSw.ElapsedMilliseconds}ms");
                     s_bridgeResident = false;
                     s_kernelStarted = false;
                     s_bridgeGlobal = false;
@@ -2391,9 +2900,37 @@ namespace ClashUWP.Vpn
 
                 // ★ 复用/首次都要先排空回程队列：常驻时队列里可能留着上一会话的包，
                 //   注进新建的 L3 接口就是凭空给 TCP 塞陈旧段（TLS 首包失败的现成成因）。
-                int drained = DrainBridgeQueue();
+                // ★【1.0.140 · Docs/82 §三.1】这一格收窄：判据用 <c>s_kernelStarted</c>
+                //   （= <c>clash_bridge_start</c> 在<b>本进程</b>内成功返回过 0，见 :2943/:2975 与字段注释 :105）
+                //   而不是 <c>s_bridgeResident</c>：本进程从没起成内核时，<c>clash_bridge.dll</c> 里的
+                //   队列<b>根本不存在</b> ⇒ 这一次 drain 必然空转（Go 侧回 -1 或抛，旧写法空吞后
+                //   继续，<c>drained=0</c>）。跳过它 = 零行为差 + 平台同步线程上少一个原生崩面。
+                //   上面 A 段刚成功停过桥的那一路也顺带被挡掉了（A 把 <c>s_kernelStarted</c> 清成真）：
+                //   桥已停，队列同样不存在。
+                //   ★ 日志形状变化要写明白：首次路径这一行从此是 <c>step=B 跳过</c> 而不是
+                //     <c>step=B 进/出</c> —— 对照 Docs/81 §九.四 那六行基线时按这一条读，
+                //     别的行一概不动。
+                int drained = 0;
+                var drainSw = System.Diagnostics.Stopwatch.StartNew();
+                if (s_kernelStarted)
+                {
+                    RollingLog.Info("bridge-step", "step=B 进 排空回程队列（原生 clash_bridge_get_packet 循环）");
+                    RollingLog.Flush(30);
+                    drained = DrainBridgeQueue();
+                    RollingLog.Info("bridge-step",
+                        $"step=B 出 drained={drained} 用时={drainSw.ElapsedMilliseconds}ms");
+                }
+                else
+                {
+                    RollingLog.Info("bridge-step",
+                        "step=B 跳过（本进程没起成内核 ⇒ 没有队可排，少一次原生取包循环）");
+                }
 
+                RollingLog.Info("bridge-step", $"step=C 进 配置指纹 len={config.Length}");
+                RollingLog.Flush(30);
                 bool configChanged = Fingerprint(config) != s_lastConfigFingerprint;
+                RollingLog.Info("bridge-step",
+                    $"step=C 出 changed={B01(configChanged)} 走全量启动={B01(!s_bridgeResident)}");
 
                 int rc = 0;
                 bool calledStart = false;
@@ -2407,7 +2944,16 @@ namespace ClashUWP.Vpn
                     RollingLog.Info("bridge-start",
                         $"本进程首次启动桥 mtu={_config.Mtu} drained={drained} " +
                         $"mmdbDir={(mmdbDir.Length == 0 ? "(空!)" : mmdbDir)}");
+                    // ★【1.0.139.2】这一行也必须<b>先落盘再进 Start</b>：§七.b 那一轮的假设之一
+                    //   就是"死在 clash_bridge_start 里面"，而这行是它前一行 —— 走批量就可能在
+                    //   硬死时一起丢，那"崩在 Start 里"和"崩在 Start 前"就分不开了。
+                    RollingLog.Flush(30);
                     var sw = System.Diagnostics.Stopwatch.StartNew();
+                    // ★【1.0.140】冷启动本来就在池线程 + 20 s 预算上（1.0.38 加的），这一步只补
+                    //   <b>保险丝</b>：begin 在交出去之前同步落盘，done 在拿到返回值之后落盘。
+                    //   超时那一支不写 done 也不写 hang —— 它走下面 <c>startTimedOut</c> 那段，
+                    //   那里补 <c>BridgeNativeFuse.Hang</c>（同一段原生，只是判读要分开）。
+                    BridgeNativeFuse.Begin(BridgeNativeFuse.SegStart);
                     var startTask = Task.Run(() => MihomoBridge.Start(config, (int)_config.Mtu, mmdbDir));
                     calledStart = true;
                     if (!startTask.Wait(TimeSpan.FromSeconds(20)))
@@ -2418,6 +2964,8 @@ namespace ClashUWP.Vpn
                     else
                     {
                         rc = startTask.Result;
+                        BridgeNativeFuse.Done(BridgeNativeFuse.SegStart,
+                            $"rc={rc} ms={sw.ElapsedMilliseconds}");
                         RollingLog.Info("bridge-start", $"clash_bridge_start 返回 rc={rc} 用时={sw.ElapsedMilliseconds}ms");
                     }
                 }
@@ -2425,6 +2973,10 @@ namespace ClashUWP.Vpn
                 if (startTimedOut)
                 {
                     string msg = "clash_bridge_start 超时 20s（疑似卡死在 P/Invoke / hub.ApplyConfig / 9090 被上一进程占用）";
+                    // ★【1.0.140】超时要进保险丝：这一次原生调用"交出去了但没回"，与"崩在里面"
+                    //   在滚动日志里长得一样（都停在 start 之前那一行），在保险丝里是两种读数
+                    //   （hang = 进程还活着；只有 begin = 进程没了）。
+                    BridgeNativeFuse.Hang(BridgeNativeFuse.SegStart, "budget=20000ms");
                     RollingLog.Error("bridge-start", msg);
                     channel.LogDiagnosticMessage("ClashUWP: mihomo " + msg);
                     _bridgeDiag = msg;
@@ -2561,28 +3113,108 @@ namespace ClashUWP.Vpn
             }
         }
 
+        // ★【1.0.140 · Docs/82 §三.1】两段原生调用的预算。为什么是这个数：
+        //   · 排空 5 s —— 正常路径是<b>毫秒级</b>（队空即 break，一轮原生返回），
+        //     5 s 已经把"慢"和"卡死"分得很开；而它跑在平台同步回调上，预算每大一秒
+        //     都是 <c>Connect</c>/<c>Disconnect</c> 被平台多占一秒。
+        //   · 停桥 5 s —— 与取锁的 10 s、起桥的 20 s 同量级，且<b>只加超时、不改顺序</b>：
+        //     老代码在停桥这一点上根本没有预算（崩面/卡死面全靠"上一任收尾卡在 native"
+        //     那条取锁超时日志反推）。
+        private const int NativeDrainBudgetMs = 5000;
+        private const int NativeStopBudgetMs = 5000;
+
+        /// <summary>
+        /// ★【1.0.140 · Docs/82 §三.1】在<b>池线程</b>上跑一次桥的原生调用，只给它 <c>budgetMs</c>。
+        ///
+        /// 【买到什么 —— 只买"卡死"，不买"崩"】必须说清这一步救不了什么：
+        ///   原生 AV / Go c-shared 边界的 runtime exit 带走的是<b>整个进程</b>，跟调用跑在哪个线程无关，
+        ///   托管 <c>catch</c> 同样兜不住。⇒ 本方法<b>不是</b>防崩措施，防崩靠
+        ///   <see cref="BridgeNativeFuse"/>（跨进程留下"崩在哪一段"）和少一个崩面（首次路径不排空）。
+        ///   它买到的是一件确实存在的事：<c>Connect</c> / <c>Disconnect</c> 是平台<b>同步</b>回调，
+        ///   原生调用一旦不返回，回调就永远不返回 —— 既有日志里那个形状是
+        ///   "取 s_bridgeGate 锁超时 10s（上一会话的桥收尾/Stop 仍卡在 native P/Invoke）"
+        ///   （<c>:2667</c>）与 1.0.38 注释里的"pid=8964 会话无 disconnect、新进程彻底静默"：
+        ///   那就是"上一任卡在原生里"的实物读数。此后所有路径的等待都各自有预算
+        ///   （取锁 10 s、起桥 20 s、本方法 5 s），不再有"无限"这一格。
+        ///
+        /// 【代价照实写】超时的话那条池线程连同它卡住的原生调用一起弃用（旧注释
+        ///   <c>:2646</c> 对 <c>clash_bridge_start</c> 记的是同一口径："超时的 native 调用线程会被弃用
+        ///   （它不持锁，弃用不影响锁）"）。⇒ 调用方<b>必须</b>自己决定"这一轮还走不走"，
+        ///   而且不能把状态位改口成"已停/已起"：Go 侧此刻是什么形状我们不知道，
+        ///   知道得越少、改口越少。正常返回的路径行为与改动前逐字相同（只是换线程执行）。
+        /// </summary>
+        /// <param name="rcOut">仅在 <c>ran</c> 为真时有意义；否则是 -98（超时）或 -99（托管异常）。</param>
+        /// <returns>预算内返回 = true；超时 = false 且 <c>rcOut=-98</c>；托管异常 = false 且 <c>rcOut=-99</c>。</returns>
+        private static bool TryRunNative(Func<int> nativeCall, int budgetMs, out int rcOut)
+        {
+            var task = Task.Run(nativeCall);
+            if (!task.Wait(TimeSpan.FromMilliseconds(budgetMs)))
+            {
+                rcOut = -98;
+                return false;
+            }
+            try
+            {
+                rcOut = task.Result;
+                return true;
+            }
+            catch (Exception)
+            {
+                // 只回形状，不带消息：消息由调用方按它自己的判据句印（这里吞异常是有意的，
+                // 因为三种原生崩面里"托管可捕获"只占一种，捕获点统一在这一层最省事）。
+                rcOut = -99;
+                return false;
+            }
+        }
+
         /// <summary>
         /// 排空回程队列里的残留包（不注入）。返回排掉的包数。
         /// 常驻桥的上一会话可能留包，必须丢干净再接新 L3 接口。
+        ///
+        /// ★【1.0.140 · Docs/82 §三.1】两处收窄，都不改"干净"这个语义：
+        ///   ① 循环整体挪进 <see cref="TryRunNative"/>（预算 <see cref="NativeDrainBudgetMs"/>）
+        ///      并加 <see cref="BridgeNativeFuse"/> 标记。为什么要：这个循环最多转 4096 轮原生
+        ///      <c>clash_bridge_get_packet</c>，而它<b>从前直接跑在平台同步回调线程上、没有任何预算</b>
+        ///      （下面那个空 <c>catch</c> 只兜得住托管异常）。
+        ///   ② 下面那个 <c>catch</c> 从前是空吞（"桥没起来时这里会抛/返回 -1，无所谓"）⇒
+        ///      现在出一行 <c>evt=drain-throw</c>：兜不住原生这件事没变，但"静默"这件事变了。
+        ///   判据句里 <c>rc</c> 只回 1（取到包）/ 0（队空）/ -1（未启动或参数非法），
+        ///   循环体只在 <c>rc==1</c> 时继续 ⇒ 超时/异常回 <c>drained=0</c> 与"队空/桥没起"同形，
+        ///   也就是老写法空吞后继续的形状；唯一新增的是这一行读数。
         /// </summary>
         private static int DrainBridgeQueue()
         {
             int n = 0;
-            try
+            BridgeNativeFuse.Begin(BridgeNativeFuse.SegDrain);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            bool ran = TryRunNative(() =>
             {
                 byte[] buf = new byte[4096];
+                int local = 0;
                 for (int i = 0; i < 4096; i++)
                 {
                     int rc = MihomoBridge.clash_bridge_get_packet(buf, buf.Length, out int len);
                     if (rc != 1 || len <= 0)
                         break;
-                    n++;
+                    local++;
                 }
-            }
-            catch
+                return local;
+            }, NativeDrainBudgetMs, out int rc);
+            n = rc > 0 ? rc : 0;
+            if (rc == -98)
             {
-                // 桥没起来时这里会抛/返回 -1，无所谓
+                string hang = $"evt=drain-hang 排空原生调用超预算 {NativeDrainBudgetMs}ms 仍未返回（弃用该线程，drained 记 0）";
+                RollingLog.Warn("bridge-native", hang);
+                BridgeNativeFuse.Hang(BridgeNativeFuse.SegDrain, $"budget={NativeDrainBudgetMs}ms");
             }
+            else if (rc == -99)
+            {
+                // 桥没起来时这里会抛/返回 -1，不阻断（老口径），但不再静默。
+                RollingLog.Warn("bridge-native", "evt=drain-throw 排空回程队列抛托管异常（不阻断，按 drained=0 继续）");
+                BridgeNativeFuse.Throw(BridgeNativeFuse.SegDrain, "managed-exception");
+            }
+            else
+                BridgeNativeFuse.Done(BridgeNativeFuse.SegDrain, $"packets={n} ms={sw.ElapsedMilliseconds}");
             return n;
         }
 
@@ -2767,9 +3399,17 @@ namespace ClashUWP.Vpn
                 string mmdb = s_lastBridgeMmdbDir;
 
                 var sw = System.Diagnostics.Stopwatch.StartNew();
+                // ★【1.0.140 · Docs/82 §三.1】重绑这一支从前只有托管 try 兜：原生崩 ⇒ 宿主与
+                //   <c>s_bridgeGate</c> 同亡（锁随进程消失，之后任何走锁的路径在本进程里无从谈起），
+                //   而它是<b>网络事件</b>触发的，用户什么都没做也会走到 ⇒ 单独给它一个段名。
+                BridgeNativeFuse.Begin(BridgeNativeFuse.SegRebind);
                 var task = Task.Run(() => MihomoBridge.Start(cfg, mtu, mmdb));
                 bool timedOut = !task.Wait(TimeSpan.FromSeconds(20));
                 int rc = timedOut ? -99 : task.Result;
+                if (timedOut)
+                    BridgeNativeFuse.Hang(BridgeNativeFuse.SegRebind, "budget=20000ms");
+                else
+                    BridgeNativeFuse.Done(BridgeNativeFuse.SegRebind, $"rc={rc} ms={sw.ElapsedMilliseconds}");
                 string err = MihomoBridge.LastError();
                 string after = BoundIfaceNow();
 
@@ -2875,6 +3515,13 @@ namespace ClashUWP.Vpn
         private static string Fingerprint(string s) => $"{s.Length}:{s.GetHashCode():X8}";
 
         /// <summary>
+        /// 布尔位的读数写法（<c>1</c>/<c>0</c>）。★ 只用于读数，不参与任何判断。
+        /// 收成一处是因为日志里同一格"真=1 假=0"的写法散在多行，两处一旦不一致，
+        /// 同一个位在不同行里会印成两种形状（1.0.132/1.0.133 同一族纪律）。
+        /// </summary>
+        private static string B01(bool value) => value ? "1" : "0";
+
+        /// <summary>
         /// 回程泵：把 gvisor 栈发出的原始 L3 包逐个注回本机协议栈。
         /// 在后台线程运行（Inject 不受 Decapsulate 时序约束 —— 本架构的关键自由度）。
         /// 三处门闩任何一个关闭即退出：token（被摘泵/停桥）、_started（本连接断开）、
@@ -2930,6 +3577,7 @@ namespace ClashUWP.Vpn
                             continue;
                         }
                         Interlocked.Increment(ref _injectedPackets);
+                        System.Threading.Volatile.Write(ref _lastInjectTick, Environment.TickCount64);
                         // ★ 1.0.66：状态通知的"下行"取这里（gvisor 栈发回来、注回本机协议栈的
                         //   原始 IP 包长度，n 就是这条包的净长）。
                         Interlocked.Add(ref _inBytes, n);
@@ -3098,9 +3746,10 @@ namespace ClashUWP.Vpn
         ///   只要取到了 buffer，三条出口（正常 / 超 MTU / Append 前抛异常）里前两条都把它
         ///   Append 回去了（超 MTU 那条 Append 一个 <c>Length=0</c> 的空包 —— 不灌内容但还池子），
         ///   差的就是一次 <c>Flush</c> 提交。
-        /// ★ 与 <see cref="TryReturnSendBuffer"/> 对称的另一半：<b>借来的 receive buffer
-        ///   也必须归还</b>。旧实现在"回程包超 MTU"那一支直接 <c>return</c>，buffer 就此丢失 ——
-        ///   和 send 侧借空 7188 包是同一个病，只是 receive 侧的配额还没被我们撞上。
+        /// ★【1.0.136 订正】"buffer 必须归还"这条纪律与它治的那个旧 bug（超 MTU 那支直接
+        ///   <c>return</c> 把借来的 buffer 丢了）写在 <see cref="Inject"/> 的注释里，一处一份；
+        ///   这里从前是逐字复制的第二份，改了那边不会有人回来改这里。
+        ///   超 MTU 这一支<b>为什么不</b>做分片 / 不做 ICMP Packet Too Big，见方法体内的引文。
         /// </summary>
         private static bool InjectAppend(VpnChannel channel, byte[] packet)
         {
@@ -3118,12 +3767,36 @@ namespace ClashUWP.Vpn
 
             try
             {
-                // IBuffer.Length 必须 ≤ Capacity（Receive 池的 Capacity = mtuSize = 1400）。
-                // 真内核进来后这里要分片：超过 MTU 的包不能直接丢进去。
+                // ★【1.0.136 · 官方口径订正】这里的 Capacity 不是"池子恰好这么大"：
+                //   官方对 mtuSize 的原话是 "This is also the size of the IVpnPacketBuffers
+                //   in the Receive pool"（Start 与 StartWithTrafficFilter 两条页面逐字相同）
+                //   ⇒ 这个比较就是"内核回了个比接口 MTU 还长的包"。
+                //   从前这里的注释写着"真内核进来后这里要分片"。现读官方内核后**撤回那两件事**：
+                //   桥用的 MetaCubeX/gvisor（go.mod 钉 e2cbcd6e7400）
+                //   <c>pkg/tcpip/network/ipv6/ipv6.go:861 writePacket()</c> 已经做了——
+                //     · 栈自己生成的超长 v6 包 → <c>:896 packetMustBeFragmented</c> 分支自己分片，
+                //       每片 ≤ MTU，所以我们收到的每一片本来就 ≤ mtuSize；
+                //     · 标记为 <c>IsForwardedPacket</c> 的超长 v6 包（<c>:897</c>）→ 直接
+                //       <c>return &amp;tcpip.ErrMessageTooLong{}</c>（注释引 RFC 2460 §4.5
+                //       "IPv6 只由源节点分片，不由路由器分片"），并由 <c>:1118</c> 那条
+                //       <c>returnError(&amp;icmpReasonPacketTooBig{})</c> 按 RFC 4443 §3.2
+                //       给源发 ICMPv6 Packet Too Big（gvisor 的默认 ICMP 限速还专门把
+                //       Packet Too Big 排除在外，<c>:2853</c>，与 Linux sysctl 一致）。
+                //   ⇒ 在 C# 侧再实现分片或 PTB 就是"同一个决定写两遍"，而且第二遍更错：
+                //     回程包的源地址是 fake-ip（198.18/16、fdfe:dcba:9876::/64），它在网络上
+                //     并不存在，由插件发出的 ICMP 没有可达的接收者。
+                //   这条分支留下来的唯一理由是"万一真出现"：既不灌协议栈（Length=0 还池子），
+                //     也不静默 —— 把第一个包的形状记下来（<see cref="s_oversizedFirst"/>）。
                 if (packet.Length > outBuffer.Buffer.Capacity)
                 {
                     // 不计数就等于「内核回了、但本机没收到」被误报成「内核没回」。
-                    Interlocked.Increment(ref s_oversizedPackets);
+                    int ordinal = Interlocked.Increment(ref s_oversizedPackets);
+                    if (s_oversizedFirst.Length == 0)
+                        s_oversizedFirst =
+                            $"第 {ordinal} 个 len={packet.Length}B cap={outBuffer.Buffer.Capacity} " +
+                            IpPacket.Describe(packet, packet.Length)
+                                .Replace('\r', ' ').Replace('\n', ' ');
+
                     outBuffer.Buffer.Length = 0;          // 空包：不往协议栈灌内容
                     channel.AppendVpnReceivePacketBuffer(outBuffer);
                     Interlocked.Increment(ref s_receiveBuffersPending);
@@ -3358,7 +4031,15 @@ namespace ClashUWP.Vpn
         {
             var assignment = new VpnRouteAssignment();
 
-            // ★ includeMode=narrow 时不用 profile 里的 0.0.0.0/0，改成"只把假 IP 段
+            // ★【1.0.138 · Docs/76 §三.1】平台位：让<b>平台</b>把物理基础设施网络
+            //   （实际那条链路的网段）整体豁免掉，随会话装、随会话撤。
+            //   【为什么不能顺手把我们自拼的 LAN 段删掉】它是<b>布尔</b>，我们是<b>列表</b>，
+            //   条文语义也不同（见 RouteInclusion.Input.ExcludeLocalSubnets 那段）：
+            //   我们的 <c>192.168.0.0/16</c> 比平台那条"链路前缀"宽，删早了的症状是
+            //   同机另一个网段在会话期间进了隧道。所以这一批<b>只加不减</b>，
+            //   并让 plan 把"重叠了几条"数出来（<c>局域网形状v4段=</c>），
+            //   下一次拨号窗口拿 <c>Get-NetRoute</c> 对照成立之后才允许减。
+            assignment.ExcludeLocalSubnets = LocalSettings.ExcludeLocalSubnets != 0;            // ★ includeMode=narrow 时不用 profile 里的 0.0.0.0/0，改成"只把假 IP 段
             //   和隧道内 DNS 拉进隧道"：
             //   【为什么】28-A 实测隧道期间 <c>www.baidu.com</c> 恒为 <c>000</c>、
             //   断开立刻 <c>200/0.097 s</c> —— 域名解析出的<b>真</b>国内 IP 撞上
@@ -3394,7 +4075,8 @@ namespace ClashUWP.Vpn
                 _ipv6PoolEffective,
                 _config.ExcludeRoutes,
                 _nodeExclusions,
-                LocalSettings.NodeExclusions));
+                LocalSettings.NodeExclusions,
+                LocalSettings.ExcludeLocalSubnets));
             _routePlanNote = plan.Describe();
 
             foreach (string cidr in plan.Ipv4Includes)
@@ -3479,14 +4161,23 @@ namespace ClashUWP.Vpn
         /// 按 <c>settings.txt: selfSplitTunnel</c> 建「只把本包拆出强制隧道」的
         /// traffic filter；0（默认）返回 null，行为与上一版逐字一致。
         ///
-        /// 【官方语义】
-        ///   <c>VpnTrafficFilterAssignment</c>："Represents a set of traffic filters
-        ///     to use in per-app VPN scenarios."
-        ///   <c>VpnTrafficFilter(VpnAppId)</c> + <c>RoutingPolicyType</c>：
-        ///     <c>SplitRouting(0)</c> = "Apps are split tunneled and allowed to talk
-        ///     through other interfaces"；<c>ForceAllTrafficOverVpn(1)</c> = 全部走隧道。
-        ///   <c>AllowOutbound</c>（docs/76 §5.4 实测）："不匹配任何 filter 的流量
-        ///     允许绕过 VPN 直连" —— 不是"允许进隧道"，这个方向不测一定搞反。
+        /// 【官方语义（2026-10-30 现读 Learn）】
+        ///   <c>StartWithTrafficFilter</c>："…It allows the specification of traffic
+        ///     filters to use in per-app VPN scenarios."；
+        ///   <c>VpnTrafficFilterAssignment</c>："Allows the specification of a set of
+        ///     traffic filters as policy to a VPN channel."
+        ///   <c>VpnTrafficFilter</c> 的每个属性都写 "…allowed by this traffic filter"
+        ///     ⇒ 它是<b>允许名单</b>，不是排除名单；枚举里没有"排除某应用"的档。
+        ///   <c>SplitRouting(0)</c> = "Apps are split tunneled and allowed to talk
+        ///     through other interfaces" —— 只表示<b>不强制</b>；profile options 原句是
+        ///     "whether data goes over VPN or the physical interface is dictated by the
+        ///     routing configuration"，所以它<b>不等于直连</b>。我们下发 0.0.0.0/0 时，
+        ///     vpn-routing 明说平台把连接标成 Force Tunneled；per-filter 能否压过路由表
+        ///     官方无明文、也未测干净。
+        ///   <c>AllowOutbound</c>（docs/76 §5.4 实测、官方无明文）："不匹配任何 filter
+        ///     的流量允许绕过 VPN 直连" —— 不是"允许进隧道"，这个方向不测一定搞反。
+        ///     ★ 直接证据是<b>空列表</b>臂；非空列表 + true 的 19-2 被
+        ///     <c>AllowInbound=false</c> 干扰，未单独成立。
         ///
         /// 【为什么 filter 里只放本包】
         ///   run 13/15/16/17 证明：mihomo 所在的 vpnClient 后台任务进程被自家
@@ -3494,15 +4185,358 @@ namespace ClashUWP.Vpn
         ///   NextHop），绑定物理网卡又只会立刻 <c>connectex: unreachable host</c>。
         ///   按应用分流是本平台剩下的唯一原语：本包（前台 + 同 family 的后台任务，
         ///   内核就在里面）允许走物理网卡，其余应用照 include 0.0.0.0/0 进隧道。
-        ///   —— 这就是安卓版「VPN 自身进程不入隧道」的等价实现。
+        ///   —— 这是当时的设计意图（安卓版「VPN 自身进程不入隧道」的等价实现）；
+        ///   19-1/19-2 没买到这个形状（未匹配应用被 deny、回程被挡），此后产品
+        ///   默认 <c>selfSplitTunnel=0</c>、传 null。
         ///
-        /// 【臂】1 = AllowOutbound=false（其余应用仍进隧道，期望臂）
-        ///       2 = AllowOutbound=true（其余应用旁路直连，用来分离
-        ///           「filter 有没有生效」与「AllowOutbound 语义」两件事，
-        ///           兼作隧道彻底失败时的不黑洞兜底形态）。
+        /// 【臂（当时的设计；19-1/19-2 已判死，见 Docs/08 §5.2）】
+        ///   1 = AllowOutbound=false：当时预期"其余应用仍进隧道"，实测是未匹配应用
+        ///       被 ALE deny，数据面停摆。
+        ///   2 = AllowOutbound=true：当时预期"其余应用旁路直连"，但 AllowInbound 仍固定
+        ///       false，回程被挡 ⇒ 不能单独归因于 AllowOutbound。
         /// 【失败也要能读】构造异常（AOT/投影问题）落日志后返回 null，退到基线，
         ///   绝不让一个实验开关把连接流程炸掉。
         /// </summary>
+        // ═════════════════════════════════════════════════════════════════
+        // ★【1.0.138 · Docs/76 §三.6/§三.7】两条会话级观察位。
+        //
+        // 【PlugInContext 想买什么】条文原话
+        //   <i>"a context object that VPN plug-ins can use to associate their internal state
+        //   with a VpnChannel object for later use while the session is in progress"</i>
+        //   —— 也就是"会话级状态槽"。我们识别"这是不是重连"以前靠进程级静态字段
+        //   （<c>s_connectCalls</c>，Docs/38 §十四、Docs/44 #6 那笔账），
+        //   而 1.0.77 之后是 one-profile-per-process，静态字段与 channel 之间<b>没有</b>
+        //   被平台承认过的对应关系。这一格把它变成平台承认的那一层。
+        // 【诚实边界】本批<b>不</b>把现有静态字段搬过去：Docs/76 §三.7 自己写的代价栏成立
+        //   —— 一进程一 channel 时"搬家"买不到行为差别，只买到整洁；而搬家会撞上
+        //   Docs/48 的分层与"状态归属唯一数据源"纪律。所以现在做的是
+        //   <b>装填 + 读回 + 出声</b>：先拿"平台到底认不认这个槽"的一手读数
+        //   （AOT/CsWinRT 往返可能返回<b>另一个包装对象</b>，那一格就是这个实验要回答的），
+        //   再让<b>事件回调真的从槽里读会话身份</b> —— 读了才证明这一路可用。
+        //
+        // 【ActivityStateChange 想买什么】条文原话
+        //   <i>"Event raised when the channel's activity state has changed. Used by VPN
+        //   plug-ins to determine whether the channel is active with traffic or idle."</i>
+        //   买到的是 Docs/09 §A5 那笔明账（档 2 每包 Flush）的<b>度量口</b>：
+        //   有 idle 边沿，才有资格把"每包刷"换成"活跃期批量、空闲边沿收尾"；
+        //   而 idle 边沿恰好是<b>在借未还</b>断言的落点（send 池 7188 那次事故的同类自检）。
+        // 【为什么现在只做观测】idle 的判定时长与可靠性官方<b>无明文</b>（Docs/76 §三.6 代价栏），
+        //   而换 Flush 策略是改数据面形态 —— 那一刀要等这一格的读数出来再动。
+        // 【热路径纪律】只在<b>边沿</b>记，同状态重复上报直接吞；每会话最多
+        //   <see cref="MaxActivityEdges"/> 条。这与"每包一行"是两件事（Docs/11）。
+        // ═════════════════════════════════════════════════════════════════
+
+        /// <summary>每会话最多记几条活动边沿（超出只计数不再写行）。</summary>
+        private const int MaxActivityEdges = 40;
+
+        /// <summary>装进 <c>VpnChannel.PlugInContext</c> 的会话身份。</summary>
+        private sealed record SessionSlot(uint ConnectIndex, int ProcessId, DateTime BeganAt)
+        {
+            public override string ToString() =>
+                $"#{ConnectIndex} pid={ProcessId} began={BeganAt:HH:mm:ss}";
+        }
+
+        // ★ 不再留一份字段副本：槽的归属方是平台那块专用槽（读回同一对象已证），
+        //   我们自己再存一份只有"会话结束时置空"这一个用途 —— 那是死状态，
+        //   而且字段判空永远比"平台还认不认"慢一拍。读数全在 _slotNote 里。
+        private string _slotNote = "未装";
+        private string _activityNote = "未订阅";
+        private VpnChannel? _activityChannel;
+        private TypedEventHandler<VpnChannel, VpnChannelActivityStateChangedArgs>? _activityHandler;
+        private int _lastActivityState = -1;
+        private long _activityEdges;
+
+        /// <summary>装填会话槽，并<b>立刻读回</b>：读回是不是同一个对象，就是这一格的一手结论。</summary>
+        private void ArmSessionSlot(VpnChannel channel)
+        {
+            if (!LocalSettings.PlugInContextEnabled)
+            {
+                _slotNote = "把手关（plugInContext=0）";
+                RollingLog.Info("slot", _slotNote);
+                return;
+            }
+
+            var slot = new SessionSlot(
+                System.Threading.Volatile.Read(ref s_connectCalls),
+                Environment.ProcessId,
+                _connectBeganAt);
+            try
+            {
+                channel.PlugInContext = slot;
+                object? back = channel.PlugInContext;
+                string kind = back switch
+                {
+                    null => "读回 null（平台没存住）",
+                    SessionSlot s when ReferenceEquals(s, slot) => "读回同一对象",
+                    // 往返成"内容相同、对象不同"是 CsWinRT 包装层的正常形状，
+                    // 不是失败：槽能用，只是别拿 ReferenceEquals 当身份。
+                    SessionSlot s => $"读回内容相同但换了对象（{s}）",
+                    object other => $"读回不是 SessionSlot（{other.GetType().Name}）"
+                };
+                _slotNote = $"slot={kind} 装填={slot}";
+                RollingLog.Info("slot", _slotNote);
+            }
+            catch (Exception ex)
+            {
+                _slotNote = "slot 装填抛 " + ex.GetType().Name + ": " + ex.Message;
+                RollingLog.Warn("slot", _slotNote + "（不影响会话，继续）");
+            }
+        }
+
+        /// <summary>从槽里读会话身份；读不出要说出口，不返回空串糊过去。</summary>
+        private static string SlotOf(VpnChannel? channel)
+        {
+            try
+            {
+                object? back = channel?.PlugInContext;
+                return back is null ? "(槽空)" : back.ToString() ?? "(ToString 为空)";
+            }
+            catch (Exception ex)
+            {
+                return "(槽读不出 " + ex.GetType().Name + ")";
+            }
+        }
+
+        /// <summary>订阅活动边沿事件。订阅失败只出声，<b>绝不</b>影响已建立的会话。
+        /// ★【真机两拍结论，1.0.138.2 落定】Start 之后订阅 = 受控失败（<c>ArgumentException</c>，
+        ///   0x80070057，catch 兜住、会话照跑）；Start 之前订阅 = <b>宿主进程原生 AV</b>
+        ///   （WER 1000，0xc0000005 @ <c>Windows.Networking.Vpn.dll</c> offset 0x83a9a，26100.9549）
+        ///   ⇒ 只能在 Start 之后叫，<c>pre-start</c> 那条路已删除。
+        ///   <b>同一通道</b>上再叫一次直接返回（<c>+=</c> 两次会让回调跑两遍，边沿计数就假了）；
+        ///   换了一条通道则先退旧订阅再订新的（自愈，见方法体第一段）。失败时额外探一次
+        ///   <b>兄弟事件</b> <c>ActivityChange</c> 拿 HRESULT 对照：两个都报同一个码 ⇒ 问题在
+        ///   "通用委托/事件管线"，只有这一员报 ⇒ 问题在这一格本身。探针不保留订阅（加得上就立刻退掉）。</summary>
+        private void ArmActivityProbe(VpnChannel channel)
+        {
+            const string Phase = "post-start";
+
+            // ★【1.0.138.2 · 生命周期】判据是<b>通道身份</b>，不是"字段非空"：
+            //   字段非空只说明"订过"，不说明订的是这一条。上一轮若没退干净
+            //   （收尾被异常截断 / 平台拆通道时压根没回调 Disconnect），这里必须自愈：
+            //   先退旧、再订新。否则新会话静默无订阅，而边沿计数还停在上一轮的读数上。
+            if (_activityHandler is not null)
+            {
+                if (ReferenceEquals(_activityChannel, channel))
+                {
+                    _activityNote = $"已订阅同一通道（{Phase}，跳过以免回调跑两遍）";
+                    RollingLog.Info("activity", _activityNote);
+                    return;
+                }
+                RollingLog.Warn("activity", $"{Phase}：上一轮订阅未退（属旧通道），先退订再接纳新通道");
+                DisarmActivityProbe();
+            }
+
+            if (!LocalSettings.ActivityProbe)
+            {
+                _activityNote = "把手关（activityProbe=0）";
+                RollingLog.Info("activity", _activityNote);
+                return;
+            }
+
+            // 每会话清零：边沿号从 #1 起；dup 与"回调抛过"的一次性闸门都归零 ——
+            //   否则第二段会话的快照会带着上一段的读数，dup=3 属于哪一段就说不清了。
+            Interlocked.Exchange(ref _activityEdges, 0);
+            Interlocked.Exchange(ref _activityDuplicate, 0);
+            Interlocked.Exchange(ref s_activityErrLogged, 0);
+            System.Threading.Volatile.Write(ref _lastActivityState, -1);
+            try
+            {
+                _activityHandler = OnActivityStateChange;
+                _activityChannel = channel;
+                channel.ActivityStateChange += _activityHandler;
+                _activityNote = $"已订阅（{Phase}）";
+            }
+            catch (Exception ex)
+            {
+                _activityHandler = null;
+                _activityChannel = null;
+                _activityNote = $"{Phase} 订阅抛 {ex.GetType().Name} hresult=0x{ex.HResult:X8}: {ex.Message}";
+                _activityNote += "；兄弟事件=" + ProbeSiblingActivityEvent(channel);
+            }
+            RollingLog.Info("activity", _activityNote);
+        }
+
+        /// <summary>诊断用：试订阅被官方标 "Not supported." 的兄弟事件 <c>ActivityChange</c>，
+        /// 只为拿它失败时的 HRESULT 与本格对照；加得上就立刻退掉，不留回调。</summary>
+        private static string ProbeSiblingActivityEvent(VpnChannel channel)
+        {
+            TypedEventHandler<VpnChannel, VpnChannelActivityEventArgs>? h = null;
+            try
+            {
+                h = static (_, _) => { };
+                channel.ActivityChange += h;
+                channel.ActivityChange -= h;
+                return "ActivityChange 可订阅（已立刻退订）";
+            }
+            catch (Exception ex)
+            {
+                return $"ActivityChange 抛 {ex.GetType().Name} hresult=0x{ex.HResult:X8}";
+            }
+        }
+
+        /// <summary>退订。<b>必须</b>用订阅时那只 channel 与同一个委托实例，否则退不干净。
+        /// 传 <paramref name="expected"/> 时只退"属于这条通道"的那一份：平台不保证回调顺序
+        /// （Docs/43，旧通道的 Disconnect 可能迟到），那时在册的订阅可能已经属于新会话 ——
+        /// 一刀切会把新会话的订阅也退掉，而新会话不会再装第二次。</summary>
+        private void DisarmActivityProbe(VpnChannel? expected = null)
+        {
+            TypedEventHandler<VpnChannel, VpnChannelActivityStateChangedArgs>? h = _activityHandler;
+            VpnChannel? ch = _activityChannel;
+            if (h is null || ch is null)
+                return;
+            if (expected is not null && !ReferenceEquals(ch, expected))
+            {
+                RollingLog.Info("activity", "退订跳过：在册订阅属于另一条通道（迟到的旧通道收尾）");
+                return;
+            }
+            _activityHandler = null;
+            _activityChannel = null;
+            try
+            {
+                ch.ActivityStateChange -= h;
+                RollingLog.Info("activity",
+                    $"已退订 edges={System.Threading.Volatile.Read(ref _activityEdges)}");
+            }
+            catch (Exception ex)
+            {
+                RollingLog.Warn("activity", "退订抛 " + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 边沿回调。<b>同状态重复</b>直接吞（条文说的是"state has changed"，
+        /// 真出现连续同状态就说明投影在重放，那本身要能在日志里看见 —— 所以吞之前先数进
+        /// <c>_activityDuplicate</c>，会话结束时随快照印出）。
+        /// </summary>
+        private void OnActivityStateChange(VpnChannel sender, VpnChannelActivityStateChangedArgs args)
+        {
+            try
+            {
+                int state = (int)args.ActivityState;   // Idle=0 / Active=1（26100 元数据）
+                int last = System.Threading.Volatile.Read(ref _lastActivityState);
+                if (state == last)
+                {
+                    Interlocked.Increment(ref _activityDuplicate);
+                    return;
+                }
+                System.Threading.Volatile.Write(ref _lastActivityState, state);
+                long edge = Interlocked.Increment(ref _activityEdges);
+                if (edge > MaxActivityEdges)
+                    return;
+
+                string name = state == 1 ? "active" : "idle";
+                // 借还三列：idle 边沿上它们应当都贴着"本轮已还完"的形状。
+                //   ★ 这里<b>不</b>下"泄漏了"的结论 —— 各档（encapReturn）的口径不同，
+                //     拿一把尺子量四档会误判（Docs/09 §A5 的教训）。
+                string borrow =
+                    $"rxPend={System.Threading.Volatile.Read(ref s_receiveBuffersPending)} " +
+                    $"rxFlush={System.Threading.Volatile.Read(ref s_receiveBuffersFlushed)} " +
+                    $"ret={_sendBuffersReturned} left={_sendBuffersLeft} retFail={_sendReturnFailures}";
+                RollingLog.Info("activity",
+                    $"evt=edge #{edge} state={name} slot={SlotOf(sender)} {borrow}");
+                // ★【1.0.143】边沿也进会话汇（S 轴）：平台 2022/2023 与进程 Suspend/Resume
+                //   都是秒级/事件级的，只有和会话行放在同一条时间轴上才看得出"谁先谁后"。
+                //   plugin.log 里有毫秒，但它不在 S 轴 —— timeline 合并视图就缺这一格。
+                LogSession($"evt=activity state={name} edge={edge}");
+
+                // 空闲边沿 + receive 侧仍在借 = 我们欠平台的 buffer。这是断言，不是猜测：
+                // s_receiveBuffersPending 是"已 Append 未 Flush"的自有计数（Docs/09 O2）。
+                if (state == 0 && System.Threading.Volatile.Read(ref s_receiveBuffersPending) > 0)
+                    RollingLog.Warn("activity",
+                        $"空闲边沿上仍有 {System.Threading.Volatile.Read(ref s_receiveBuffersPending)} 条 receive buffer 在借未 Flush");
+            }
+            catch (Exception ex)
+            {
+                // 事件回调里抛异常的去向官方<b>无明文</b> ⇒ 一律兜住，只出声一次。
+                if (Interlocked.Exchange(ref s_activityErrLogged, 1) == 0)
+                    RollingLog.Warn("activity", "边沿回调抛 " + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+
+        private int _activityDuplicate;
+        private static int s_activityErrLogged;
+
+        // ═════════════════════════════════════════════════════════════════
+        // ★【1.0.138 · Docs/76 §三.10 / 1.0.138.2 订正调用形状】ActivateForeground 的回路与边界。
+        //
+        // 【回路是什么】条文给的是"双向"：插件调用 ⇒ 平台拉起前台 ⇒ 前台把 <c>ValueSet</c>
+        //   当返回值交回来（官方 sample 就靠它取 Username/Password，:231）。
+        //   第一参是清单里的<b>包内入口 Id</b>（<c>packageRelativeAppId</c>，26100 元数据
+        //   <c>.local/vpnapi/VpnChannel_26100.cs:152</c> 逐字），不是 URI ——
+        //   名字与 SharedContext 的键都收在 <see cref="ForegroundActivation"/>。
+        //   我们<b>不</b>拿回执取凭据（无凭据模型，Docs/76 §三.9），只拿它做一件事：
+        //   <b>把窗口叫出来并让它知道为什么</b>；前台在 <c>App.HandleActivation</c> 里
+        //   按 <c>ActivationKind.VpnForeground</c> 接住、读 SharedContext、回执 ack。
+        // 【★ 为什么改成同步、且必须留在 Connect 里】条文两句话咬在一起：
+        //   "You can call ActivateForeground <b>only</b> from your implementation of
+        //    IVpnPlugin.Connect" + "While the app is in the foreground, the regular
+        //    Connect timeout is paused. The call will be cancelled if there's a long
+        //    pause (about 10 minutes)."
+        //   ⇒ 它是<b>同步阻塞</b>的，而且"平台等你"这件事的前提就是<b>Connect 还没返回</b>。
+        //   1.0.138.0/1 的写法是 <c>Task.Run</c> 发完就走：Connect 紧接着 <c>throw;</c> 返回，
+        //   那个线程可能<b>活过 Connect</b> —— 按条文，这次调用就落在"outside of Connect"里，
+        //   直接失败；"暂停 Connect 超时"也就失去意义。所以现在同步调用，位置在 catch 里
+        //   <c>_started=false</c> 之后、<see cref="RequestPostStartTeardown"/> 之前：
+        //   数据面闸已关、泵已摘，平台会话仍在 —— 只是"等用户点一下"。
+        //   【代价，写在明处】打开这一格 = 这次失败的 Connect 会等用户回执（最长约 10 分钟，
+        //   期间平台不开自己的 Connect 超时）。这正是 <c>activateForeground</c> 缺省为 0 的原因。
+        // 【三条兜底】把手关 / 能力不在 / 调用抛 —— 三种都只出声，不影响本次失败上报的形状。
+        //   若用户在回执前把连接断了（<c>Disconnect</c> 线程把 channel Stop 掉），这次调用会抛
+        //   （常见 0x80070490 / 0x800706BA），同样只出声。
+        // ═════════════════════════════════════════════════════════════════
+        private void TryActivateForegroundForUserRetry(VpnChannel channel)
+        {
+            if (!LocalSettings.ActivateForeground)
+            {
+                RollingLog.Info("foreground", "未调用（把手 activateForeground=0，缺省即此）");
+                return;
+            }
+            if (!PlatformCapability.ActivateForegroundAvailable)
+            {
+                // 条文只在 Connect 内可调用，能力位缺失时**没有**替身 —— 只能不出声地
+                // 走原路（原来的路就是把失败报给平台）。
+                RollingLog.Warn("foreground",
+                    "ActivateForeground 在此系统不存在（能力查询为假），跳过弹前台");
+                return;
+            }
+
+            var context = new Windows.Foundation.Collections.ValueSet
+            {
+                { ForegroundActivation.ContextSource, "vpn-plugin" },
+                { ForegroundActivation.ContextStage, ForegroundActivation.StagePostStart },
+                { ForegroundActivation.ContextPid, Environment.ProcessId.ToString() },
+                { ForegroundActivation.ContextReason, ForegroundActivation.ReasonConnectFailed }
+            };
+
+            RollingLog.Info("foreground",
+                $"发起 ActivateForeground app={ForegroundActivation.AppEntryId} " +
+                $"reason={ForegroundActivation.ReasonConnectFailed}（同步，等前台回执 / 平台约 10 分钟取消）");
+
+            try
+            {
+                Windows.Foundation.Collections.ValueSet? reply =
+                    channel.ActivateForeground(ForegroundActivation.AppEntryId, context);
+
+                string keys = reply is null ? "(返回 null)"
+                    : reply.Count == 0 ? "(返回空集)"
+                    : string.Join(",", reply.Keys);
+                string verdict = reply is not null &&
+                                 reply.TryGetValue(ForegroundActivation.ReplyAck, out object? ack) &&
+                                 ack is string s && s.Length > 0
+                    ? "前台已接住"
+                    : reply is not null && reply.ContainsKey(ForegroundActivation.ReplyError)
+                        ? "前台报错"
+                        : "回执里没有 ack";
+                RollingLog.Info("foreground", $"ActivateForeground 返回 键=[{keys}] 判读={verdict}");
+            }
+            catch (Exception ex)
+            {
+                // 常见形状：0x80070490（找不到要拉起的 app）、0x800706BA（channel 已拆）。
+                RollingLog.Warn("foreground",
+                    $"ActivateForeground 抛 {ex.GetType().Name}: {ex.Message}（不影响本次失败上报）");
+            }
+        }
+
         private VpnTrafficFilterAssignment? BuildSelfSplitFilter()
         {
             int arm = LocalSettings.SelfSplitTunnel;
@@ -3512,20 +4546,58 @@ namespace ClashUWP.Vpn
             try
             {
                 string pfn = Windows.ApplicationModel.Package.Current.Id.FamilyName;
+
+                // ★【1.0.138 · Docs/76 §三.3/§三.4/§三.5】文本 → 清单的判断全在
+                //   <see cref="VpnFilterSpec"/>（纯函数、离线单测钉住），这里只做装配。
+                var spec = VpnFilterSpec.Parse(new VpnFilterSpec.Input(
+                    LocalSettings.FilterApps,
+                    LocalSettings.FilterProtocol,
+                    LocalSettings.FilterRemoteAddresses,
+                    LocalSettings.FilterRemotePorts,
+                    LocalSettings.FilterLocalAddresses,
+                    LocalSettings.FilterLocalPorts,
+                    LocalSettings.FilterAppClaims,
+                    pfn));
+
+                // 臂 → 两个布尔的映射只有 VpnFilterSpec.Allowances 一处（夹具钉住）。
+                // 1 = 全 false（19-1）；2 = 只抬 Outbound（19-2）；3 = 两个都抬（第三臂）。
+                var (allowInbound, allowOutbound) = VpnFilterSpec.Allowances(arm);
                 var assignment = new VpnTrafficFilterAssignment
                 {
-                    AllowInbound = false,
-                    // ★ 只有 2 号臂开 AllowOutbound；1 号保持"其余应用进隧道"
-                    AllowOutbound = arm >= 2
+                    AllowInbound = allowInbound,
+                    AllowOutbound = allowOutbound
                 };
-                var filter = new VpnTrafficFilter(
-                    new VpnAppId(VpnAppIdType.PackageFamilyName, pfn))
-                {
-                    RoutingPolicyType = VpnRoutingPolicyType.SplitRouting
-                };
-                assignment.TrafficFilterList.Add(filter);
 
-                _selfSplitFilterInfo = $"arm={arm} pfn={pfn} AllowOutbound={assignment.AllowOutbound}";
+                // ★【1.0.139 · Docs/80 §2.10】"装哪几条"整张清单由 VpnFilterSpec 摊平后交出：
+                //   本包那条永远在最前、永远一条、永远是裸形状（Unrestricted），名单里每个应用
+                //   × 每个协议各一条 —— 平台一条 filter 只能挂一个 VpnIPProtocol，而官方枚举
+                //   没有 Any 档 ⇒ "tcp,udp" 必须是两条，不是"一条不限协议"。
+                //   判据①（本包不许 force）仍在 VpnFilterSpec 里降级过，这里不判第二遍。
+                //
+                // ★【1.0.138 · §三.3】名单里的条目三种身份：<c>pfn:</c>=包家族、
+                //   <c>path:</c>=Win32 绝对路径、<c>fqbn:</c>=完全限定二进制名。今天之前 filter
+                //   名单里<b>只可能</b>出现 UWP 包应用，而判据环境里最碍事的那位（常驻 Clash Verge
+                //   的桌面版 <c>Meta</c> wintun 抢默认路由）恰恰是 Win32 进程。
+                //   ⚠ 条文对 <c>FilePath</c> 的规范化/大小写/重解析点<b>无明文</b>
+                //   （Docs/76 §三.3 的代价栏），所以这三型哪一种真在平台层生效，
+                //   要一次拨号窗口才能定 —— 代码接上了不等于结论有了。
+                foreach (VpnFilterSpec.Filter f in spec.Filters)
+                    AddOneFilter(assignment, f, spec);
+
+                _selfSplitFilterInfo =
+                    $"arm={arm} pfn={pfn} AllowInbound={assignment.AllowInbound} " +
+                    $"AllowOutbound={assignment.AllowOutbound} " +
+                    $"filters={assignment.TrafficFilterList.Count} {spec.Describe()}";
+
+                // 被丢弃的条目必须出声：这一族最坏的失败形态是"我写了，它没装，也没人告诉我"。
+                foreach (string d in spec.Dropped)
+                    RollingLog.Warn("filter", d);
+                // ★ 提示不是"丢了什么"，是"装上的这一组大概不生效"——同一族静默失败，
+                //   走同一条出声通道，但分开计（判据行里 丢弃= 与 提示= 两列各自可读）。
+                foreach (string n in spec.Notices)
+                    RollingLog.Warn("filter", n);
+
+                RollingLog.Info("filter", _selfSplitFilterInfo);
                 return assignment;
             }
             catch (Exception ex)
@@ -3534,6 +4606,50 @@ namespace ClashUWP.Vpn
                 RollingLog.Error("self-split-filter", ex);
                 return null;   // 退到 null = 上一版行为
             }
+        }
+
+        /// <summary>
+        /// 按 <see cref="VpnFilterSpec"/> 摊平后的<b>一行</b>装一条 <c>VpnTrafficFilter</c>。
+        ///
+        /// 【六个 get-only 列表】<c>AppClaims</c>/<c>Local*Ranges</c>/<c>Remote*Ranges</c>
+        ///   在 26100 投影里全是 <c>IList&lt;string&gt;.get</c>（现读元数据，不是文档措辞）
+        ///   ⇒ 只能逐条 <c>Add</c>，"整体赋值"这条路不存在。清单为空就一条不 Add：
+        ///   条文语义是"允许的目的地集合"，空集合与"未限定"在文档里<b>没有区分</b>，
+        ///   所以这里刻意不写"Add 一个 0.0.0.0/0 表示全部"——那是猜。
+        /// ★【1.0.139】<c>f.Unrestricted</c> 的那一行（只有本包旁路）<b>不套</b>四个
+        ///   <c>*Ranges</c> 与 <c>AppClaims</c>、协议停在 <c>none</c>：那几格是赋值级，
+        ///   一填会把本包这条唯一出口一起收窄（run 13/15/16/17），而"本包这条是裸形状
+        ///   时会话能活"是已装机读过的（Docs/78 §12.10 B 段）⇒ 单变量留给真机那一轮。
+        /// </summary>
+        private static void AddOneFilter(VpnTrafficFilterAssignment assignment,
+                                         VpnFilterSpec.Filter f,
+                                         VpnFilterSpec.Result spec)
+        {
+            var filter = new VpnTrafficFilter(VpnAppIds.FromSpec(f.Target))
+            {
+                RoutingPolicyType = f.Target.ForceTunnel
+                    ? VpnRoutingPolicyType.ForceAllTrafficOverVpn
+                    : VpnRoutingPolicyType.SplitRouting,
+                // ★ 协议位：从"一个标量"变成"摊平后这一行的那一个协议"（平台一条 filter
+                //   只能挂一个 VpnIPProtocol，官方枚举无 Any 档，Docs/80 §2.10）。
+                //   仍是<b>显式</b>调用：认不出来的一律落到 VpnIPProtocol.None，
+                //   且快照里 <c>proto=[…]</c> + <c>plan=</c> 两列永远读得通。
+                Protocol = VpnAppIds.ToProtocol(f.Protocol)
+            };
+
+            if (f.Unrestricted)
+            {
+                assignment.TrafficFilterList.Add(filter);
+                return;
+            }
+
+            foreach (string a in spec.RemoteAddresses) filter.RemoteAddressRanges.Add(a);
+            foreach (string p in spec.RemotePorts) filter.RemotePortRanges.Add(p);
+            foreach (string a in spec.LocalAddresses) filter.LocalAddressRanges.Add(a);
+            foreach (string p in spec.LocalPorts) filter.LocalPortRanges.Add(p);
+            foreach (string c in spec.AppClaims) filter.AppClaims.Add(c);
+
+            assignment.TrafficFilterList.Add(filter);
         }
 
         /// <summary>

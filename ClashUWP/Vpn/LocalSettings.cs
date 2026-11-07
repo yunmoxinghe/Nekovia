@@ -20,13 +20,13 @@ namespace ClashUWP.Vpn
     internal static class LocalSettings
     {
         /// <summary>DNS 是否收进隧道（对齐安卓版 addDnsServer + dnsHijacking）。默认开。</summary>
-        internal static bool DnsIntoTunnel = true;
+        internal static bool DnsIntoTunnel = DefaultDnsIntoTunnel;
 
         /// <summary>mihomo 内核是否跨会话常驻（对齐安卓"内核只起一次"）。默认开。</summary>
-        internal static bool ResidentBridge = true;
+        internal static bool ResidentBridge = DefaultResidentBridge;
 
         /// <summary>常驻时是否用 mihomo REST 控制器热重载订阅（对齐 Verge 的做法）。默认开。</summary>
-        internal static bool HotReload = true;
+        internal static bool HotReload = DefaultHotReload;
 
         /// <summary>
         /// 是否把节点服务器 IP 作为 <c>/32</c> 排除路由下发。<b>默认开</b>（保持既有行为）。
@@ -42,7 +42,7 @@ namespace ClashUWP.Vpn
         /// ServerUris=127.0.0.1，平台据此选装路由的接口」是两个不同的假设，
         /// 必须能各自单变量验证。<c>nodeExclusions=0</c> 就是前者的验证臂。
         /// </summary>
-        internal static bool NodeExclusions = true;
+        internal static bool NodeExclusions = DefaultNodeExclusions;
 
         /// <summary>
         /// 是否给 <c>StartWithTrafficFilter</c> 传一个「只把本包拆出强制隧道」的
@@ -59,20 +59,29 @@ namespace ClashUWP.Vpn
         ///   —— 让本包（前台 + 同 family 的 vpnClient 后台任务，mihomo 就在里面）
         ///   可以走物理网卡，其余应用继续按 include 0.0.0.0/0 进隧道。
         ///
-        /// 【三臂定义（同一次部署可切，不必重装）】
+        /// 【三臂定义（同一次部署可切，不必重装）—— 19-1/19-2 已判死，下面是当时的假设】
         ///   0 = 传 null。docs/76 tfmode=2 实测的「全部应用进隧道」基线。
-        ///   1 = 传 assignment，<c>AllowOutbound=false</c>：不匹配 filter 的流量
-        ///       仍进隧道，只有本包 SplitRouting。这是期望臂。
-        ///   2 = 传 assignment，<c>AllowOutbound=true</c>：按 docs/76 §5.4 的语义，
-        ///       「不匹配任何 filter 的流量允许绕过 VPN 直连」⇒ 预期其它应用
-        ///       <b>不</b>进隧道（tfmode=1 实测 reqSeen=0）。留着是为了把
-        ///       「filter 是否真的生效」和「AllowOutbound 语义」这两件事分开判读，
-        ///       并提供一个「隧道彻底失败也不黑洞全网」的兜底形态。
+        ///   1 = 传 assignment，<c>AllowOutbound=false</c>：当时预期"其余仍进隧道、
+        ///       本包 SplitRouting 走物理网卡"；实测是未匹配应用被 ALE deny，
+        ///       Encapsulated 7188→17（Docs/08 §5.2）。
+        ///   2 = 传 assignment，<c>AllowOutbound=true</c>：当时预期其它应用旁路直连；
+        ///       但 <c>AllowInbound</c> 仍固定 false，回程被挡 ⇒ 两件事没拆开。
+        ///   ★ 默认仍是 0；判死依据与官方原文对照见 Docs/78 §4.4。
+        ///
+        /// 【1.0.139 对这三臂读数的一条<b>限定</b>，Docs/80 §2.10】1/2/3 三臂真机下发的
+        ///   filter 全部带 <c>Protocol=None</c>（旧缺省），而官方枚举<b>没有 Any 档</b>、
+        ///   同拓扑第三方实测这样的 filter "永不匹配" ⇒ "非空 assignment ⇒ 数据面塌陷"
+        ///   这一条的<b>重开条件</b>换成：只把协议显式填上（<c>filterProtocol=tcp</c> 一格、
+        ///   其余不动），看 <c>Encapsulated</c> 是否回到工作态、<c>FlowAppId present=</c>
+        ///   是否第一次出现第三方。★ 未跑出来之前，这三臂的<b>判决不降级</b> ——
+        ///   我们自己的 B 段还留着与那条第三方读数相悖的一格（<c>Encapsulated=1524</c>
+        ///   且 12 条 AppId 样本全是本包），所以"None 永不匹配"在 AppContainer 里
+        ///   到底是"整条不生效"还是"本包另待"，仍是待测而不是结论。
         ///
         /// 【风险】filter 一旦装错，最坏情况是数据面整机旁路（2 号的预期行为），
         /// 而不是当前这样只能靠黑洞探针与 rasdial 兜底断开。
         /// </summary>
-        internal static int SelfSplitTunnel = 0;
+        internal static int SelfSplitTunnel = DefaultSelfSplitTunnel;
 
         /// <summary>
         /// 外层 transport 的连接目标。默认 <c>auto</c> = <b>静默黑洞 <c>192.0.2.1</c></b>；
@@ -110,14 +119,14 @@ namespace ClashUWP.Vpn
         ///   UDP <c>ConnectAsync</c> 不握手不发包，对端不存在也立即成功，所以这个目标
         ///   只被平台用来选接口，不承担任何传输。
         /// </summary>
-        internal static string OuterTarget = "auto";
+        internal static string OuterTarget = DefaultOuterTarget;
 
         /// <summary>
         /// 外层 transport 的端口，配合 <see cref="OuterTarget"/> 用。UDP connect 不握手，
         /// 对端不存在也立即成功。默认 <c>9</c>（discard）：黑洞地址上本来就没有服务，
         /// 取一个"即使真被送到也只是丢弃"的端口，避免撞到真实监听（53/443）招来回程。
         /// </summary>
-        internal static string OuterPort = "9";
+        internal static string OuterPort = DefaultOuterPort;
 
         /// <summary>
         /// 是否把交给内核的 YAML 强制改成 <c>dns.enhanced-mode: fake-ip</c>
@@ -128,7 +137,7 @@ namespace ClashUWP.Vpn
         /// （<c>2001::1,104.244.42.197</c>），按域名出网必死。
         /// 留 <c>fakeIp=0</c> 是为了下次能做反向单变量（同一次部署切回 redir-host）。
         /// </summary>
-        internal static bool FakeIp = true;
+        internal static bool FakeIp = DefaultFakeIp;
 
         /// <summary>
         /// 内核（mihomo 桥）冷启动失败时是否<b>立即放弃这次连接</b>。默认 <b>开</b>。
@@ -141,10 +150,10 @@ namespace ClashUWP.Vpn
         /// 隧道已经建起来之后才发现"内核没了"是最坏的时序：没有内核的 0.0.0.0/0 就是黑洞。
         /// 关掉它（<c>failFast=0</c>）只用于实验时"先保住连接再看诊断"的读法。
         /// </summary>
-        internal static bool FailFast = true;
+        internal static bool FailFast = DefaultFailFast;
 
         /// <summary>本次读取的来源说明，写进诊断快照用。</summary>
-        internal static string Source = "默认值";
+        internal static string Source = SourceDefault;
 
         /// <summary>
         /// 进隧道的路由形态。<c>wide</c> = profile 里的 <c>0.0.0.0/0</c>；
@@ -170,7 +179,7 @@ namespace ClashUWP.Vpn
         ///   经 fake-ip 必然进隧道，这正是"其他应用能连外网"的目标形态。
         ///   想退回全应用强行走隧道就写 <c>includeMode=wide</c>，代价是国内直连再次黑洞。
         /// </summary>
-        internal static string IncludeMode = "narrow";
+        internal static string IncludeMode = DefaultIncludeMode;
 
         /// <summary>
         /// <c>Encapsulate</c> 里从 <c>packets</c> 取走的 buffer 怎么归还平台。默认 <b>2 = Append + 每包 Flush</b>（run 35/37 实测成立的那条）。
@@ -277,7 +286,7 @@ namespace ClashUWP.Vpn
         ///   包括我们刻意丢弃的组播/广播包（<c>IsNonUnicastDestination</c> 那条分支）——
         ///   旧代码在 <c>continue</c> 之前同样没归还，那才是最先开始借池子的地方。
         /// </summary>
-        internal static int EncapReturn = 5;
+        internal static int EncapReturn = DefaultEncapReturn;
 
         /// <summary>
         /// 回程注入（<c>Inject</c>）什么时候调 <c>FlushVpnReceivePacketBuffers</c>。
@@ -293,7 +302,7 @@ namespace ClashUWP.Vpn
         ///   没有实测证据之前不改产品默认（口径与 <see cref="EncapReturn"/> 的档 5 一致）。
         ///   拨这个开关时判据是 <c>rxpend</c>（在借未还）不单调上涨、<c>rxflush</c> 与 <c>inj</c> 同步。
         /// </summary>
-        internal static int ReceiveBatch = 0;
+        internal static int ReceiveBatch = DefaultReceiveBatch;
 
         /// <summary>
         /// 插件侧会话看门狗（默认<b>开</b>）。
@@ -337,7 +346,7 @@ namespace ClashUWP.Vpn
         ///   另有一列内核控制器 <c>/version</c> 只进日志作归因，<b>不</b>参与判死。
         ///   关它（<c>sessionWatchdog=0</c>）只用于实验：让前台那套外部拆法再复现一次残留。
         /// </summary>
-        internal static bool SessionWatchdog = true;
+        internal static bool SessionWatchdog = DefaultSessionWatchdog;
 
         /// <summary>
         /// ★【1.0.66】是否在通知中心常驻一条"实时上下行"状态通知。默认<b>开</b>。
@@ -361,7 +370,7 @@ namespace ClashUWP.Vpn
         /// 【关掉之后】会话结束时的 <c>Stop()</c> 会试图撤掉已经挂着的那条（若有），
         /// 不留孤儿通知。
         /// </summary>
-        internal static bool StatusToast = true;
+        internal static bool StatusToast = DefaultStatusToast;
 
         /// <summary>
         /// ★【1.0.35 · G5】会话边界清不清内核缓存、清到哪一层。默认 <b>0 = 不清</b>。
@@ -412,7 +421,7 @@ namespace ClashUWP.Vpn
         ///   ★ 所以 <c>POST /restart</c> 在本项目里是<b>地雷</b>，任何代码与 debug-cmd 都不许碰。
         ///   ⇒ 本批只做"重置"这一半，"挂起"保持缺口状态。
         /// </summary>
-        internal static int SessionReset = 0;
+        internal static int SessionReset = DefaultSessionReset;
 
         /// <summary>
         /// ★【1.0.38 · G6】跟随物理网络变化的档位。默认 <b>1 = 只观测</b>。
@@ -445,7 +454,7 @@ namespace ClashUWP.Vpn
         ///   ⇒ 档 1 的"证据行"正是把①读回来的手段；②被验之前不抬默认
         ///     （口径同 <see cref="EncapReturn"/> 的档 5、<see cref="SessionReset"/> 的档 1/2）。
         /// </summary>
-        internal static int NetFollow = 1;
+        internal static int NetFollow = DefaultNetFollow;
 
         /// <summary>
         /// ★【1.0.39 · G7】IPv6 形态。★【1.0.130 起默认 2 = 全链路】；0 = 逐字旧行为（v6 完全不碰）。
@@ -500,8 +509,17 @@ namespace ClashUWP.Vpn
         ///      那是 NRPT 根规则 + 订阅自带 <c>dns.ipv6: false</c> 的产物，不是 0 档给的保证。
         ///
         /// 【为什么不是 1】1 档只堵泄漏、不给 v6 能力，代价是订阅里的 v6 字面量节点
-        ///   在桥内直接不可拨（本档实测 503，官方 clean-room 给出的原文是
-        ///   <c>dns resolve failed: ip version error</c>，Docs/68 §十二.3）。
+        ///   在桥内直接不可拨（本档实测 <c>503</c>）。★【1.0.137 出处落实】那句原文
+        ///   <c>dns resolve failed: ip version error</c> 在官方源码里是一条可逐字定位的链：
+        ///   <c>resolver.go:43 ErrIPVersion</c> 由 <c>:74</c> 产生（v6 字面量被当成 v4 要），
+        ///   入口是 <c>:165 LookupIPWithResolver</c> 在 <c>DisableIPv6</c> 时改道 <c>:59</c> →
+        ///   <c>dialer.go:400</c> 包装 → <c>adapter/outbound/*.go</c> 装饰成 <c>%s connect error: %w</c> →
+        ///   <c>tunnel/tunnel.go:629/631</c> 以 <b>warning</b> 级打成一行，
+        ///   且 <c>:747 shouldStopRetry</c> 认得它 ⇒ 一次拨号只出一行。
+        ///   出厂的 <c>clash_bridge.dll</c> 里这两段字节都在，但<b>桥内运行时仍未取证</b>
+        ///   （要档 1 的一次拨号窗口 + 「内核日志」/<c>debug logs</c>；REST 的 delay 正文只有
+        ///   <c>{"message":"An error occurred in the delay test"}</c>，不带原因串）。
+        ///   完整链条与四条订正见 <b>Docs/77</b>；实测记录在 Docs/68 §十一.2/§十二.3。
         ///   2 档没有这条代价，多出来的风险只有"节点没有 v6 出口时那一族连接会失败"——
         ///   而 2 档 A/AAAA 两份假 IP 都答，应用仍有 v4 那条腿可走（Happy Eyeballs）。
         /// 【仍要留 0/1】网络侧没有 v6、或节点池整体不支持 v6 出口时，0 是"逐字订阅原文"，
@@ -590,10 +608,28 @@ namespace ClashUWP.Vpn
                 return Ipv6ArmDefault;
             if (int.TryParse(raw, out int arm) && arm >= Ipv6ArmMin && arm <= Ipv6ArmMax)
                 return arm;
-            RollingLog.Warn("settings",
+            RollingLog.Warn(SettingsLogChannel,
                 $"ipv6 值不在 {Ipv6ArmMin}..{Ipv6ArmMax}，回落默认档 {Ipv6ArmDefault}：「{raw}」");
             return Ipv6ArmDefault;
         }
+
+        /// <summary>
+        /// 三档的<b>短名</b>（0=不动 / 1=堵泄漏 / 2=全链路）。三档行为的判据本体在上面
+        /// <see cref="Ipv6"/> 那段注释里，这里只出名字。
+        ///
+        /// 【为什么放在权威侧而不是各写一遍】这个名字原本只有界面按钮里那一份
+        ///   （<c>Frontend\MainComponent.cs</c> 的 <c>Ipv6ArmShort</c>）。调试命令回显档位时
+        ///   同样要说"档 1 堵泄漏"，再造一份就是本项目反复在治的形状 ——
+        ///   同一个口径写两遍，早晚一边改了"泄漏"的说法、另一边还印旧的。
+        /// 【为什么只收短名】各档的<b>代价</b>长文本刻意留回界面（那份带着实机取证编号，
+        ///   展开成命令输出会把一行判据淹掉）；命令侧要的是"现在哪一档、叫什么"。
+        /// </summary>
+        internal static string Ipv6ArmShort(int arm) => arm switch
+        {
+            1 => "堵泄漏",
+            2 => "全链路",
+            _ => "不动",
+        };
 
         /// <summary>
         /// 档 2 的 fake-ip v6 池（写进 <c>dns.fake-ip-range6</c>，同时作为 include 路由）。
@@ -618,7 +654,7 @@ namespace ClashUWP.Vpn
         /// 留这个口是为了不重建系统 profile 就能换隧道 v6 地址做单变量，
         /// 与 <c>ipv6FakeRange</c> 同一个理由；产品默认不写它。
         /// </summary>
-        internal static string Ipv6ClientAddress = "";
+        internal static string Ipv6ClientAddress = DefaultIpv6ClientAddress;
 
         /// <summary>
         /// ★【1.0.40 · DNS 可配】是否读取并套用 <c>LocalState\dns-config.txt</c>。默认<b>开</b>。
@@ -632,76 +668,464 @@ namespace ClashUWP.Vpn
         ///   DNS 覆盖自然也不进 —— 与 <see cref="AppSplit"/> 同一句话，写在这里是为了
         ///   让它不再成为"未知原因失效"。
         /// </summary>
-        internal static bool DnsConfigEnabled = true;
+        internal static bool DnsConfigEnabled = DefaultDnsConfigEnabled;
 
-        internal static void Load()
+        // ════════════════════════════════════════════════════════════════════
+        // ★【1.0.138 · Docs/76/78 · 平台能力补用批】下面 15 个把手全是"平台一直有、
+        //   我们从没调过"那十几格的<b>调用位</b>。
+        //
+        // 【为什么每个都要留把手，而不是直接写死】
+        //   这一批里<b>没有一格</b>在装机上验过（本机拨号窗口要单独批准），而 Docs/76 §八
+        //   自己就写了"每格的'买到什么'全部是文档级推理"。留一行能改的把手 = 出问题时
+        //   不用重装就能退回 1.0.137 的形状；写死 = 只能重打包。仓里从 1.0.11 起
+        //   就是靠这个机制做 A/B 的（见本类开头那段），新能力没道理例外。
+        //
+        // 【为什么默认开】用户 2026-10-29 明确选"11 格全接且风险臂默认开"。
+        //   例外有四格，每一条都在字段/常量注释里写死了理由，不是忘了：
+        //     · <see cref="SelfSplitTunnel"/>（旧实验臂，不在这 15 格里）—— 缺省 0：
+        //       它是 filter 那三格的<b>闸</b>，而 1 号臂已被两次装机实测判死
+        //       （Docs/08 §5.2 的 19-1、Docs/32），详见 <see cref="DefaultSelfSplitTunnel"/>；
+        //     · <see cref="ActivateForeground"/> —— 默认关：它的效果是<b>自动把前台拉起来</b>，
+        //       这是本项目被明确反感过的动作（Docs/63/64 那条协议激活取向）；而且那条调用
+        //       按官方口径是<b>同步、只许在 Connect 里</b>的 ⇒ 打开它会让失败的 Connect
+        //       一直等到用户回执（约 10 分钟），见字段注释；
+        //     · <see cref="ProfileAppTriggers"/> 与 <see cref="ProfileMirrorRoutes"/> ——
+        //       默认关：前者会在我们没打算拨号的时候<b>触发拨号</b>（Docs/38/55 那条
+        //       "自动拨号的雷"），后者是<b>主动引入第二读者</b>（Docs/74 权威表那条纪律）。
+        // ════════════════════════════════════════════════════════════════════
+
+        /// <summary>
+        /// 平台位 <c>VpnRouteAssignment.ExcludeLocalSubnets</c>。默认 <b>1 = 设成 true</b>。
+        /// 语义与"为什么它不能替换我们自拼的排除路由"全在
+        /// <see cref="RouteInclusion.Input.ExcludeLocalSubnets"/> 那一段，这里不抄第二份。
+        /// </summary>
+        internal static int ExcludeLocalSubnets = DefaultExcludeLocalSubnets;
+
+        /// <summary>额外的 traffic filter 应用清单，格式见 <see cref="VpnFilterSpec"/>。默认空 = 只有本包。</summary>
+        internal static string FilterApps = DefaultFilterApps;
+        /// <summary><c>VpnTrafficFilter.Protocol</c>（逗号分隔列表，每协议摊成一条 filter）。缺省见 <see cref="DefaultFilterProtocol"/>。</summary>
+        internal static string FilterProtocol = DefaultFilterProtocol;
+        /// <summary><c>RemoteAddressRanges</c>（get-only 列表，逐条 Add）。默认空。</summary>
+        internal static string FilterRemoteAddresses = DefaultFilterRemoteAddresses;
+        /// <summary><c>RemotePortRanges</c>。默认空。</summary>
+        internal static string FilterRemotePorts = DefaultFilterRemotePorts;
+        /// <summary><c>LocalAddressRanges</c>。默认空。</summary>
+        internal static string FilterLocalAddresses = DefaultFilterLocalAddresses;
+        /// <summary><c>LocalPortRanges</c>。条文原话"特别有用於识别 SMB"。默认空。</summary>
+        internal static string FilterLocalPorts = DefaultFilterLocalPorts;
+        /// <summary><c>AppClaims</c>（分号分隔）。默认空。</summary>
+        internal static string FilterAppClaims = DefaultFilterAppClaims;
+
+        /// <summary>
+        /// <c>VpnChannel.StartWithTrafficFilter</c> 第三参 <c>VpnInterfaceId</c> 的接口标识
+        /// （EUI-64 后 64 位，<c>xxxx:xxxx:xxxx:xxxx</c> 或 16 个十六进制字符）。默认<b>空</b>。
+        /// 【为什么默认空】空 = 传 <c>null</c>，即 Docs/09 §B4 判定的合规旧行为；
+        /// 给了值才会换成固定的接口标识（买的是"隧道内 v6 地址可复现，取证时不再每次开机随机"）。
+        /// 这一格与假 IP v6 池 / NRPT / <c>/128</c> 候选是<b>同一族配置</b>，
+        /// 动它要把 Docs/68 §七.1（池为什么选 ULA）那条推理重走一遍 ⇒ 只留口子，不抬默认。
+        /// 判据在 <see cref="InterfaceIdSpec"/>（纯函数，离线夹具钉住）。
+        /// </summary>
+        internal static string TunnelInterfaceId = DefaultTunnelInterfaceId;
+
+        /// <summary>
+        /// 是否订阅 <c>VpnChannel.ActivityStateChange</c> 并记 active/idle 边沿。默认<b>开</b>。
+        /// ★ 只在<b>边沿</b>记，不在包上记 —— 热路径禁记日志是本仓的硬纪律（Docs/11）。
+        /// 买到的是 Docs/09 §A5 那笔质量债的度量口：有了 idle 边沿，
+        /// "每包 Flush"才有机会换成"活跃期批量、空闲边沿收尾"，且空闲边沿可做<b>在借未还</b>
+        /// 断言（send 池 7188 那次的同类自检）。
+        /// </summary>
+        internal static bool ActivityProbe = DefaultActivityProbe;
+
+        /// <summary>
+        /// 每个会话最多记几条 <c>VpnPacketBuffer.AppId</c>（流首包归属）。默认 <b>12</b>，0 = 不记。
+        /// 【为什么要上限】条文原话是 AppId <i>"present only on the first packet of a flow"</i>
+        /// ⇒ 一条流一个，量正比于并发流数（浏览网页时轻松上千）。这一格是<b>取证采样</b>，
+        /// 不是记账，必须有个数封顶。
+        /// </summary>
+        internal static int AppIdSample = DefaultAppIdSample;
+
+        /// <summary>
+        /// 是否用 <c>VpnChannel.PlugInContext</c> 承载会话级状态。默认<b>开</b>。
+        /// 【买到】"这是不是重连"从进程级猜变成 per-channel 读（Docs/38 §十四、Docs/44 #6）。
+        /// 【为什么仍可能是白拿】1.0.77 后是 one-profile-per-process + 第二个
+        /// <c>Application</c> 入口 <c>VpnHost</c>（Docs/29/53）⇒ 一进程一 channel 时
+        /// 它只是给现有静态字段搬个家。这一格的真实价值要等"同进程多 channel"出现。
+        /// </summary>
+        internal static bool PlugInContextEnabled = DefaultPlugInContextEnabled;
+
+        /// <summary>
+        /// 内核起不来时是否调 <c>VpnChannel.ActivateForeground</c> 把前台拉起来请人重试。
+        /// 默认<b>关</b>（见上方那条例外说明）。★ 调用点<b>自带</b>能力查询
+        /// （<see cref="PlatformCapability.ActivateForegroundAvailable"/>），
+        /// 因为条文只在 <c>Connect</c> 里可调用，且 sample 也把这一员塞进
+        /// <c>CheckAPIsExist</c> —— 缺了它不能把连接拆掉，只能不出声地走原路。
+        /// ★【1.0.138.3】这一格还有一个第二代价：那条调用是<b>同步</b>的（官方只许在
+        /// <c>Connect</c> 里调、且"前台期间 Connect 超时暂停"），所以打开它 = 这次
+        /// <b>失败的</b> Connect 会一直等到用户回执（平台约 10 分钟才取消）。
+        /// 这也是它不能默认开的第二个理由（第一个是"自动弹前台"本身）。
+        /// </summary>
+        internal static bool ActivateForeground = DefaultActivateForeground;
+
+        /// <summary>
+        /// profile 侧 <c>VpnPlugInProfile.RememberCredentials</c>。默认<b>开</b>。
+        /// 我们是无凭据模型 ⇒ 这一格语义上是"where applicable"里那个 <c>not applicable</c>，
+        /// 调用的价值在于：登录时自动连那一次真的需要凭据时，它是唯一的出口
+        /// （Docs/76 §三.9），而不是等撞上再说。
+        /// </summary>
+        internal static bool ProfileRememberCredentials = DefaultProfileRememberCredentials;
+
+        /// <summary>
+        /// profile 侧 <c>AppTriggers.Add(本包)</c>（"自动连"三型里的 app-trigger 型）。默认<b>关</b>。
+        /// 【为什么关】Docs/76 §三.8 的判据是 get-only ⇒ 写不写得进去<b>从没验过</b>；
+        /// 更要紧的是它一旦写成功，效果是"本包活动就拨 VPN"——那是本仓埋过又排掉的
+        /// 自动拨号雷（Docs/38/55、<c>autoProbe</c> 门控）。
+        /// ⇒ 这一格先按"写一次、读回来看有没有东西"的证伪臂用，别当功能开。
+        /// </summary>
+        internal static bool ProfileAppTriggers = DefaultProfileAppTriggers;
+
+        /// <summary>
+        /// <see cref="ProfileAppTriggers"/> 为开时要写进 <c>VpnPlugInProfile.AppTriggers</c> 的条目。
+        /// 语法与 <c>filterApps</c> 同一条（<c>pfn:值</c> / <c>path:值</c> / <c>fqbn:值</c>，
+        /// 逗号或换行分隔）—— 两处共用 <see cref="VpnFilterSpec"/> 的同一个解析，
+        /// 不在这里定义第二套；尾缀 <c>:force</c>/<c>:split</c> 对触发列表没有意义，
+        /// 解析侧会剥掉并在判据行里记一笔。
+        /// </summary>
+        internal static string ProfileTriggerApps = DefaultProfileTriggerApps;
+
+        /// <summary>
+        /// profile 侧 <c>Routes</c>/<c>DomainNameInfoList</c>/<c>TrafficFilters</c> 的<b>写</b>侧
+        /// （把路由/NRPT/filter 的<b>声明</b>也存进预配层）。默认<b>关</b>。
+        /// 【为什么关】同一格两处写 = 第二个读者，本仓为这件事已经还了六轮债
+        /// （Docs/71→75），Docs/76 §三.15 的处置也是"不立项，只记为权威表第四段候选"。
+        /// ★ 读侧不受这一格影响：<c>ProfileDump</c> 永远<b>只读</b>这三张列表并把非空的行印出来
+        ///   （外加一条 Warn）—— 那是这一格现在能白拿的东西：预配层被别的路径写进东西时，
+        ///   取证面自己会说，而不是等"某条流量为什么不走隧道"再回头猜。
+        /// </summary>
+        internal static bool ProfileMirrorRoutes = DefaultProfileMirrorRoutes;
+
+        // ════════════════════════════════════════════════════════════════════
+        // ★【1.0.133 · 把手默认表】除 <c>ipv6</c>（1.0.132 已收进 <see cref="Ipv6ArmDefault"/>）
+        //   之外其余 19 个把手的<b>缺省值与合法区间只有这一处定义</b> —— 连同那一条，
+        //   <c>settings.txt</c> 的 20 个键的契约全在这一个类里。
+        //
+        // 【为什么现在才收】1.0.132 收 <c>ipv6</c> 那条时，是把"字段初值 + Load 重置块 +
+        //   前台回落"三处抄同一个数，改成了三处引用同一个常量 —— 因为那次是<b>已经实测分叉</b>
+        //   （同一份 settings.txt，隧道读 2、前台读 0，Docs/71）。而 Docs/71 §五.2 明明白白
+        //   记了另一句：其余把手仍是"回落值写在调用点"。这轮把那句话兑现掉。
+        //
+        // 【旧形状有多脆】每个把手的默认值原先写在<b>两个</b>地方：字段初值一次、
+        //   <see cref="Load"/> 开头的重置块再一次，靠注释「字段初始值与这里必须一致」维系
+        //   （<c>EncapReturn</c> 与 <c>SessionReset</c> 的注释里就是这么写的）。注释不能编译：
+        //   改一处、另一处不会报警，症状与 1.0.130 抬 <c>ipv6</c> 那次一模一样 ——
+        //   而这一类里最贵的一条是 <c>EncapReturn</c>=5：它决定的是 send 缓冲池的归还臂
+        //   （Docs/33 那条 3.5 分钟整机黑洞的主修），掉回别的值不是"档位画错"而是数据面换形。
+        //
+        // 【区间为什么也进来】<c>encapReturn</c>(0..5)、<c>receiveBatch</c>(0..64)、
+        //   <c>selfSplitTunnel</c>/<c>sessionReset</c>/<c>netFollow</c>(0..2) 的区间以前只是
+        //   <see cref="SettingsParse.Int"/> 调用的实参；同批删掉了那个隐式 <c>0..2</c> 的重载，
+        //   于是"哪个键的合法区间是什么"这件事在代码里只剩这张表一处（口径同
+        //   <see cref="Ipv6ArmMin"/> / <see cref="Ipv6ArmMax"/>）。
+        //
+        // 【键名为什么不在这里】键名只有<b>一个读者</b>时才是一处定义；这里除 <c>ipv6</c>
+        //   （界面写 + 两边读）外都是手改文件，没有第二个持有者可分叉。唯一有成对读写的是
+        //   <c>subAutoHours</c>，它的键名住在 <c>SubscriptionManager.AutoHoursKey</c>，
+        //   前台读侧已改为引用它（Docs/72 §二.3）。
+        // ════════════════════════════════════════════════════════════════════
+
+        /// <summary>DNS 进隧道（<c>dnsInTunnel</c>）的缺省：<b>开</b>。</summary>
+        internal const bool DefaultDnsIntoTunnel = true;
+        /// <summary>常驻桥（<c>residentBridge</c>）的缺省：<b>开</b>（Docs/61 三态判据依赖它）。</summary>
+        internal const bool DefaultResidentBridge = true;
+        /// <summary>热重载（<c>hotReload</c>）的缺省：<b>开</b>。</summary>
+        internal const bool DefaultHotReload = true;
+        /// <summary>节点台账排除（<c>nodeExclusions</c>）的缺省：<b>开</b>（档 2 的 <c>/128</c> 主干）。</summary>
+        internal const bool DefaultNodeExclusions = true;
+        /// <summary>本包拆流（<c>selfSplitTunnel</c>）的缺省：<b>0</b>（传 null，逐字 1.0.137 的形状）。
+        /// ★【1.0.138 订正】这一格 <b>曾在本批里被抬成 1</b>，随后<b>撤回</b> —— 抬它的那两句
+        ///   理由都站不住，逐条写在这里，免得下批又抬：
+        ///   ① "不抬 ⇒ 本批 filter 那三格是死代码"。事实：那三格（<c>FilePath</c>/<c>FQBN</c>、
+        ///      六个 <c>*Ranges</c>/<c>AppClaims</c>、<c>ForceAllTrafficOverVpn</c>）确实只在
+        ///      <c>≥1</c> 时才构造 assignment，但它们是<b>已接线、按需生效</b>，不是死代码：
+        ///      手改 <c>settings.txt</c> 一行即可 A/B，不用重装。
+        ///   ② "1 号臂从未装机验证"。事实相反 —— <b>两次实测都做过，两次都是坏的</b>：
+        ///      · Docs/08 §5.2 的 19-1（<c>selfSplitTunnel=1</c>，filter 只含本包 + SplitRouting）：
+        ///        Encapsulated 从 7188 量级掉到 <b>17</b>、Injected <b>0</b>，宿主所有应用
+        ///        20–30 ms <b>本地瞬败</b>；19-2 更彻底，但那一臂的 <c>AllowInbound</c> 仍固定
+        ///        false，回程被 ALE 挡 ⇒ 不能单独归因于 <c>AllowOutbound</c>。先遣 tfmode=1
+        ///        （<b>空列表</b> + 两个布尔都 true）实测是未匹配流量<b>绕开 VPN 直连</b>，不是 deny。
+        ///        ⇒ 能确定的
+        ///        是：非空 assignment 下未匹配流量只有 deny 或 bypass 两档，<b>没有“仍进隧道”</b>
+        ///        （要“其余进隧道”只能逐条枚举应用，不可行）。
+        ///      · Docs/32（1.0.72，Verge 纯净复测）再试 <c>selfSplitTunnel=1</c>：
+        ///        google 204 变 <c>rc=7 connection refused</c>、baidu 仍超时、watchdog 直接弃权
+        ///        ⇒ "更糟"，随后把 settings.txt 回滚。
+        ///   ⇒ 这不是"风险臂"，是<b>已被判死的实验臂</b>：它要的形状（少数例外、其余隧道）是
+        ///     filter 白名单的反面，平台没有这一档。默认开它 = 让每一次拨号都走一条两次实测
+        ///     站不住的路；用户 2026-10-29 选的"风险臂默认开"指的是 Docs/76 §三
+        ///     那 11 格新能力，不包含这个 1.0.21 就存在的旧实验臂。
+        /// 【风险方向（原样保留）】1 号臂的最坏形态是数据面停摆（上面两次实测）；
+        ///   2 号（<c>AllowOutbound=true</c>）是整机旁路。两者都不做缺省。
+        /// 【怎么 A/B】<c>settings.txt</c> 写 <c>selfSplitTunnel=1</c>；失败形态与 19-1 对照，
+        ///   判据行 <c>SelfSplitTunnel=</c> 是这一格的取证面。</summary>
+        internal const int DefaultSelfSplitTunnel = 0;
+        /// <summary><c>selfSplitTunnel</c> 合法区间下界（三档语义见字段注释）。</summary>
+        internal const int SelfSplitTunnelMin = 0;
+        /// <summary><c>selfSplitTunnel</c> 合法区间上界（含）。同 <see cref="SelfSplitTunnelMin"/>。
+        /// ★【1.0.138.4 抬到 3】3 号臂 = <c>AllowInbound/AllowOutbound</c> 两个都抬，
+        ///   用来把「非空 filter 列表 + 回程不被 ALE 挡」这一格单独隔离出来 ——
+        ///   19-1/19-2 都死在 <c>AllowInbound=false</c>，两次都不能回答
+        ///   「分裂策略本身能不能放行未匹配流量」。3 号臂只做<b>取证</b>，缺省仍是 0；
+        ///   映射在 <c>VpnFilterSpec.Allowances</c> 一处（夹具钉住 0/1/2/3）。</summary>
+        internal const int SelfSplitTunnelMax = 3;
+        /// <summary>外层目标（<c>outerTarget</c>）的缺省：<c>auto</c>（由探针选可达黑洞）。</summary>
+        internal const string DefaultOuterTarget = "auto";
+        /// <summary>外层端口（<c>outerPort</c>）的缺省：<c>9</c>（discard）。</summary>
+        internal const string DefaultOuterPort = "9";
+        /// <summary>路由包含模式（<c>includeMode</c>）的缺省：<c>narrow</c>。</summary>
+        internal const string DefaultIncludeMode = "narrow";
+        /// <summary>归还臂（<c>encapReturn</c>）的缺省：<b>5</b> —— 数据面形态，不是显示值。</summary>
+        internal const int DefaultEncapReturn = 5;
+        /// <summary><c>encapReturn</c> 合法区间下界。</summary>
+        internal const int EncapReturnMin = 0;
+        /// <summary><c>encapReturn</c> 合法区间上界（含）。</summary>
+        internal const int EncapReturnMax = 5;
+        /// <summary>收包攒批（<c>receiveBatch</c>）的缺省：0 = 不攒批，逐包 Flush。</summary>
+        internal const int DefaultReceiveBatch = 0;
+        /// <summary><c>receiveBatch</c> 合法区间下界。</summary>
+        internal const int ReceiveBatchMin = 0;
+        /// <summary><c>receiveBatch</c> 合法区间上界（含）。</summary>
+        internal const int ReceiveBatchMax = 64;
+        /// <summary>会话哨兵（<c>sessionWatchdog</c>）的缺省：<b>开</b>。</summary>
+        internal const bool DefaultSessionWatchdog = true;
+        /// <summary>状态通知（<c>statusToast</c>）的缺省：<b>开</b>（Docs/63 那套协议激活）。</summary>
+        internal const bool DefaultStatusToast = true;
+        /// <summary>fake-ip（<c>fakeIp</c>）的缺省：<b>开</b>。</summary>
+        internal const bool DefaultFakeIp = true;
+        /// <summary>快速失败（<c>failFast</c>）的缺省：<b>开</b>。</summary>
+        internal const bool DefaultFailFast = true;
+        /// <summary>会话清零（<c>sessionReset</c>）的缺省：0 = 不清（两个未验前提见字段注释）。</summary>
+        internal const int DefaultSessionReset = 0;
+        /// <summary><c>sessionReset</c> 合法区间下界。</summary>
+        internal const int SessionResetMin = 0;
+        /// <summary><c>sessionReset</c> 合法区间上界（含）。</summary>
+        internal const int SessionResetMax = 2;
+        /// <summary>网卡跟随（<c>netFollow</c>）的缺省：1。</summary>
+        internal const int DefaultNetFollow = 1;
+        /// <summary><c>netFollow</c> 合法区间下界。</summary>
+        internal const int NetFollowMin = 0;
+        /// <summary><c>netFollow</c> 合法区间上界（含）。</summary>
+        internal const int NetFollowMax = 2;
+        /// <summary>隧道 v6 地址覆盖（<c>ipv6ClientAddress</c>）的缺省：空 = 用 profile 的值。</summary>
+        internal const string DefaultIpv6ClientAddress = "";
+        /// <summary>读取 <c>dns-config.txt</c> 的总闸（<c>dnsConfig</c>）的缺省：<b>开</b>。</summary>
+        internal const bool DefaultDnsConfigEnabled = true;
+        /// <summary>
+        /// <c>settings.txt</c> 里 DNS 总闸键名的<b>唯一定义处</b>（口径同 <see cref="Ipv6Key"/>：
+        ///   原本 <see cref="Load"/> 里是字面量 <c>"dnsConfig"</c>，调试命令 <c>dns</c> 一加就有第二个读者，
+        ///   靠注释维系"两边逐字相同"不会报警，所以键名先收成一处）。
+        /// </summary>
+        internal const string DnsConfigKey = "dnsConfig";
+
+        // ★【1.0.138 · 补用批】下面这一组的口径与上面完全相同：缺省值与合法区间<b>只在这一处</b>
+        //   定义，字段初值、<see cref="ResetToDefaults"/>、<see cref="Load"/> 三边都引用它。
+        //   字符串型把手的空值是<b>合法值</b>（"这张清单我没配"），所以走
+        //   <see cref="SettingsParse.StringAllowEmpty"/> 而不是 <see cref="SettingsParse.String"/>
+        //   —— 后者会为刻意写的空值记一行 Warn，把"没配"读成"配错了"。
+
+        /// <summary>平台局域网豁免位（<c>excludeLocalSubnets</c>）的缺省：<b>1 = 开</b>。</summary>
+        internal const int DefaultExcludeLocalSubnets = 1;
+        /// <summary><c>excludeLocalSubnets</c> 合法区间下界。</summary>
+        internal const int ExcludeLocalSubnetsMin = 0;
+        /// <summary><c>excludeLocalSubnets</c> 合法区间上界（含）。</summary>
+        internal const int ExcludeLocalSubnetsMax = 1;
+        /// <summary>额外 filter 应用（<c>filterApps</c>）缺省：空 = 只有本包。</summary>
+        internal const string DefaultFilterApps = "";
+        /// <summary>
+        /// filter 协议（<c>filterProtocol</c>）缺省：<b><c>tcp,udp</c></b>（逗号分隔的列表）。
+        /// ★【1.0.139 改这一格的理由，Docs/80 §2.10】旧缺省 <c>none</c> 是"显式把
+        ///   <c>VpnIPProtocol.None</c>(0) 写回去"，而官方枚举里<b>没有 Any 档</b>
+        ///   （现读 windows-rs <c>Windows.Networking.Vpn.rdl:838-846</c>），条文措辞是
+        ///   "the IP protocol <b>that is allowed</b>" ⇒ 同拓扑第三方实测 <c>None</c> 的 filter
+        ///   <b>一条都不匹配</b>（Sallyport <c>docs/DECISIONS.md</c> D12 + <c>SpikePlugin.cs:68-76</c>，
+        ///   我们的 arm=3 那两轮吃的正是这一形状 —— Docs/78 §12.10 判死与它同向）。
+        ///   一条 filter 只能挂一个协议 ⇒ 想覆盖两族必须<b>每协议各一条</b>，摊平在
+        ///   <see cref="VpnFilterSpec.Protocols"/> / <see cref="VpnFilterSpec.Result.Filters"/>。
+        /// 【为什么这不是"打开新产品行为"】这一列表只有 <see cref="SelfSplitTunnel"/> 非 0 时
+        ///   才会被读，而它缺省是 0（判死闸）⇒ 出厂形状不变，改的是"取证臂一旦抬起就不再
+        ///   注定空转"。想复现旧形状做单变量对照，写 <c>filterProtocol=none</c> 一行即可，
+        ///   判据行会跟着念一条提示（<see cref="VpnFilterSpec.Result.Notices"/>）。
+        /// </summary>
+        internal const string DefaultFilterProtocol = "tcp,udp";
+        /// <summary>filter 远端地址段（<c>filterRemoteAddresses</c>）缺省：空。</summary>
+        internal const string DefaultFilterRemoteAddresses = "";
+        /// <summary>filter 远端端口段（<c>filterRemotePorts</c>）缺省：空。</summary>
+        internal const string DefaultFilterRemotePorts = "";
+        /// <summary>filter 本地地址段（<c>filterLocalAddresses</c>）缺省：空。</summary>
+        internal const string DefaultFilterLocalAddresses = "";
+        /// <summary>filter 本地端口段（<c>filterLocalPorts</c>）缺省：空。</summary>
+        internal const string DefaultFilterLocalPorts = "";
+        /// <summary>filter 应用 claim（<c>filterAppClaims</c>）缺省：空。</summary>
+        internal const string DefaultFilterAppClaims = "";
+        internal const string DefaultTunnelInterfaceId = "";
+        /// <summary>活动边沿订阅（<c>activityProbe</c>）缺省：<b>开</b>。</summary>
+        internal const bool DefaultActivityProbe = true;
+        /// <summary>流首包归属采样条数（<c>appIdSample</c>）缺省：<b>12</b>。</summary>
+        internal const int DefaultAppIdSample = 12;
+        /// <summary><c>appIdSample</c> 合法区间下界（0 = 不记）。</summary>
+        internal const int AppIdSampleMin = 0;
+        /// <summary><c>appIdSample</c> 合法区间上界（含）。</summary>
+        internal const int AppIdSampleMax = 64;
+        /// <summary>会话槽（<c>plugInContext</c>）缺省：<b>开</b>。</summary>
+        internal const bool DefaultPlugInContextEnabled = true;
+        /// <summary>前景激活（<c>activateForeground</c>）缺省：<b>关</b>（理由见字段注释）。</summary>
+        internal const bool DefaultActivateForeground = false;
+        /// <summary>profile 凭据缓存位（<c>profileRememberCredentials</c>）缺省：<b>开</b>。</summary>
+        internal const bool DefaultProfileRememberCredentials = true;
+        /// <summary>profile 应用触发位（<c>profileAppTriggers</c>）缺省：<b>关</b>（先证伪）。</summary>
+        internal const bool DefaultProfileAppTriggers = false;
+        internal const string DefaultProfileTriggerApps = "";
+        /// <summary>profile 路由镜像写侧（<c>profileMirrorRoutes</c>）缺省：<b>关</b>（不引入第二读者）。</summary>
+        internal const bool DefaultProfileMirrorRoutes = false;
+        /// <summary>
+        /// <see cref="Source"/> 与前台 <c>AppSettings.Source</c> 在"没读到文件/读失败"时写的字样。
+        /// ★【1.0.133】收成一处：这五个字会进滚动日志的 <c>src=</c> 槽，前后各写一份就是
+        ///   同一类"注释当契约"（口径同 <see cref="Ipv6Key"/>）。
+        /// </summary>
+        internal const string SourceDefault = "默认值";
+
+        /// <summary>
+        /// 把手相关的滚动日志通道名。★【1.0.133】一处定义：这一格会进日志行的第二个字段，
+        ///   而 <c>SettingsParse</c> 的<b>出声</b>口径要由调用方把通道名传进去（20 个把手共用一条），
+        ///   散着写 20 遍就等于给"这条 Warn 去哪个通道"再开一份真值表。
+        /// </summary>
+        internal const string SettingsLogChannel = "settings";
+
+        /// <summary>
+        /// ★【1.0.133】把 20 个把手一次性落回<b>缺省表</b>。<see cref="Load"/> 开头调它，
+        ///   离线夹具也直接调它 —— 这是"重置块与字段初值必须一致"第一次变成<b>可断言</b>的事
+        ///   （以前只是注释；夹具能跑这条，是因为本方法不碰 WinRT 存储）。
+        /// </summary>
+        internal static void ResetToDefaults()
         {
-            // 先恢复默认，避免上一次连接的值残留到本次
-            DnsIntoTunnel = true;
-            ResidentBridge = true;
-            HotReload = true;
-            NodeExclusions = true;
-            SelfSplitTunnel = 0;
-            OuterTarget = "auto";
-            OuterPort = "9";
-            IncludeMode = "narrow";
-            // ★ 默认档必须与字段初始值一致（1.0.87 起为档 5，见字段注释的抬档理由与判据），
-            //   否则 settings.txt 缺失/解析失败时会掉回另一条数据面路径。
-            EncapReturn = 5;
-            ReceiveBatch = 0;
+            DnsIntoTunnel = DefaultDnsIntoTunnel;
+            ResidentBridge = DefaultResidentBridge;
+            HotReload = DefaultHotReload;
+            NodeExclusions = DefaultNodeExclusions;
+            SelfSplitTunnel = DefaultSelfSplitTunnel;
+            OuterTarget = DefaultOuterTarget;
+            OuterPort = DefaultOuterPort;
+            IncludeMode = DefaultIncludeMode;
+            // ★ 默认档必须与字段初始值一致 —— ★【1.0.133】这句纪律现在由"两处都只引用
+            //   DefaultEncapReturn"保证，不再靠抄数（见上方把手默认表）。
+            EncapReturn = DefaultEncapReturn;
+            ReceiveBatch = DefaultReceiveBatch;
             // ★ 1.0.52：删掉 injectGetBuffer / sendGetBuffer 两个开关及其旧臂 ——
             //   旧臂吃的 VpnDataPathType 被官方标 "not supported and may be altered or
             //   unavailable in the future"，而 GetVpnReceive/GetVpnSendPacketBuffer()
             //   是同一个池的具名入口（RequestVpnPacketBuffer 的 see-also 主动指向它们）。
             //   现在两条取包路径都只有具名入口，没有可切的臂。
-            SessionWatchdog = true;
-            StatusToast = true;
-            FakeIp = true;
-            FailFast = true;
-            // ★ 默认 0 = 不清（理由见字段注释：两个未验前提）。字段初始值与这里必须一致。
-            SessionReset = 0;
-            NetFollow = 1;
-            // ★【1.0.130】默认档 = 2（全链路）。★【1.0.132】这里不再写数字：
-            //   "字段初始值与这里必须一致"以前靠注释维系，而 1.0.130 抬档时前台那份回落没跟着抬
-            //   （Docs/71）—— 一致性的正确形状是两边引用<b>同一个定义</b>，不是两处抄同一个数。
-            //   否则 settings.txt 缺失/解析失败时会掉到另一条地址族路径上（同上方 EncapReturn 那条纪律）。
+            SessionWatchdog = DefaultSessionWatchdog;
+            StatusToast = DefaultStatusToast;
+            FakeIp = DefaultFakeIp;
+            FailFast = DefaultFailFast;
+            SessionReset = DefaultSessionReset;
+            NetFollow = DefaultNetFollow;
+            // ★【1.0.130】默认档 = 2（全链路）；★【1.0.132】数字只在 <see cref="Ipv6ArmDefault"/>。
             Ipv6 = Ipv6ArmDefault;
             Ipv6FakeRange = DefaultIpv6FakeRange;
-            Ipv6ClientAddress = "";
-            DnsConfigEnabled = true;
-            Source = "默认值";
+            Ipv6ClientAddress = DefaultIpv6ClientAddress;
+            DnsConfigEnabled = DefaultDnsConfigEnabled;
+            // ★【1.0.138 · 补用批】12 个新把手同样只在这一处落回缺省表。
+            ExcludeLocalSubnets = DefaultExcludeLocalSubnets;
+            FilterApps = DefaultFilterApps;
+            FilterProtocol = DefaultFilterProtocol;
+            FilterRemoteAddresses = DefaultFilterRemoteAddresses;
+            FilterRemotePorts = DefaultFilterRemotePorts;
+            FilterLocalAddresses = DefaultFilterLocalAddresses;
+            FilterLocalPorts = DefaultFilterLocalPorts;
+            FilterAppClaims = DefaultFilterAppClaims;
+            TunnelInterfaceId = DefaultTunnelInterfaceId;
+            ActivityProbe = DefaultActivityProbe;
+            AppIdSample = DefaultAppIdSample;
+            PlugInContextEnabled = DefaultPlugInContextEnabled;
+            ActivateForeground = DefaultActivateForeground;
+            ProfileRememberCredentials = DefaultProfileRememberCredentials;
+            ProfileAppTriggers = DefaultProfileAppTriggers;
+            ProfileTriggerApps = DefaultProfileTriggerApps;
+            ProfileMirrorRoutes = DefaultProfileMirrorRoutes;
+            Source = SourceDefault;
+        }
+
+
+        internal static void Load()
+        {
+            // ★【1.0.133】先恢复默认，避免上一次连接的值残留到本次 —— 整块搬到
+            //   <see cref="ResetToDefaults"/>：那张默认表因此第一次变成可被离线夹具断言的东西
+            //   （以前"字段初始值与这里必须一致"只是注释，改一边不报警）。
+            ResetToDefaults();
 
             try
             {
                 StorageFile file = ApplicationData.Current.LocalFolder
-                    .GetFileAsync("settings.txt").AsTask().GetAwaiter().GetResult();
+                    .GetFileAsync(SettingsParse.FileName).AsTask().GetAwaiter().GetResult();
                 string text = FileIO.ReadTextAsync(file).AsTask().GetAwaiter().GetResult();
                 // ★【1.0.93】行格式解析收成一份（<see cref="SettingsParse"/>）：
                 //   以前前台 Backend\AppSettings 里另有一份逐字相同的循环，
                 //   靠注释维系口径 ⇒ 注释不能编译，分叉不会报警。
                 var map = SettingsParse.Parse(text);
 
-                DnsIntoTunnel = SettingsParse.Bool(map, "dnsInTunnel", DnsIntoTunnel);
-                ResidentBridge = SettingsParse.Bool(map, "residentBridge", ResidentBridge);
-                HotReload = SettingsParse.Bool(map, "hotReload", HotReload);
-                NodeExclusions = SettingsParse.Bool(map, "nodeExclusions", NodeExclusions);
-                SelfSplitTunnel = SettingsParse.Int(map, "selfSplitTunnel", SelfSplitTunnel);
-                OuterTarget = SettingsParse.String(map, "outerTarget", OuterTarget);
-                OuterPort = SettingsParse.String(map, "outerPort", OuterPort);
-                IncludeMode = SettingsParse.String(map, "includeMode", IncludeMode);
-                EncapReturn = SettingsParse.Int(map, "encapReturn", EncapReturn, 0, 5);
-                ReceiveBatch = SettingsParse.Int(map, "receiveBatch", ReceiveBatch, 0, 64);
-                SessionWatchdog = SettingsParse.Bool(map, "sessionWatchdog", SessionWatchdog);
-                StatusToast = SettingsParse.Bool(map, "statusToast", StatusToast);
-                FakeIp = SettingsParse.Bool(map, "fakeIp", FakeIp);
-                FailFast = SettingsParse.Bool(map, "failFast", FailFast);
-                SessionReset = SettingsParse.Int(map, "sessionReset", SessionReset, 0, 2);
-                NetFollow = SettingsParse.Int(map, "netFollow", NetFollow, 0, 2);
+                DnsIntoTunnel = SettingsParse.Bool(map, "dnsInTunnel", DnsIntoTunnel, SettingsLogChannel);
+                ResidentBridge = SettingsParse.Bool(map, "residentBridge", ResidentBridge, SettingsLogChannel);
+                HotReload = SettingsParse.Bool(map, "hotReload", HotReload, SettingsLogChannel);
+                NodeExclusions = SettingsParse.Bool(map, "nodeExclusions", NodeExclusions, SettingsLogChannel);
+                // ★【1.0.133】区间改成显式实参：以前走的是 SettingsParse.Int 那个缺省 0..2 的
+                //   重载 ⇒ "这条把手的合法区间是什么"写在共享层里，不在本表上。重载已删。
+                SelfSplitTunnel = SettingsParse.Int(map, "selfSplitTunnel", SelfSplitTunnel,
+                    SelfSplitTunnelMin, SelfSplitTunnelMax, SettingsLogChannel);
+                OuterTarget = SettingsParse.String(map, "outerTarget", OuterTarget, SettingsLogChannel);
+                OuterPort = SettingsParse.String(map, "outerPort", OuterPort, SettingsLogChannel);
+                IncludeMode = SettingsParse.String(map, "includeMode", IncludeMode, SettingsLogChannel);
+                EncapReturn = SettingsParse.Int(map, "encapReturn", EncapReturn,
+                    EncapReturnMin, EncapReturnMax, SettingsLogChannel);
+                ReceiveBatch = SettingsParse.Int(map, "receiveBatch", ReceiveBatch,
+                    ReceiveBatchMin, ReceiveBatchMax, SettingsLogChannel);
+                SessionWatchdog = SettingsParse.Bool(map, "sessionWatchdog", SessionWatchdog, SettingsLogChannel);
+                StatusToast = SettingsParse.Bool(map, "statusToast", StatusToast, SettingsLogChannel);
+                FakeIp = SettingsParse.Bool(map, "fakeIp", FakeIp, SettingsLogChannel);
+                FailFast = SettingsParse.Bool(map, "failFast", FailFast, SettingsLogChannel);
+                SessionReset = SettingsParse.Int(map, "sessionReset", SessionReset,
+                    SessionResetMin, SessionResetMax, SettingsLogChannel);
+                NetFollow = SettingsParse.Int(map, "netFollow", NetFollow,
+                    NetFollowMin, NetFollowMax, SettingsLogChannel);
                 Ipv6 = ParseIpv6Arm(map);
-                Ipv6FakeRange = SettingsParse.String(map, "ipv6FakeRange", Ipv6FakeRange);
-                Ipv6ClientAddress = SettingsParse.String(map, "ipv6ClientAddress", Ipv6ClientAddress);
-                DnsConfigEnabled = SettingsParse.Bool(map, "dnsConfig", DnsConfigEnabled);
-                Source = "settings.txt";
+                Ipv6FakeRange = SettingsParse.String(map, "ipv6FakeRange", Ipv6FakeRange, SettingsLogChannel);
+                Ipv6ClientAddress = SettingsParse.String(map, "ipv6ClientAddress", Ipv6ClientAddress, SettingsLogChannel);
+                DnsConfigEnabled = SettingsParse.Bool(map, DnsConfigKey, DnsConfigEnabled, SettingsLogChannel);
+                // ★【1.0.138 · 补用批】15 个新把手。字符串那一组走
+                //   <see cref="SettingsParse.StringAllowEmpty"/>（空值是合法值，不该记 Warn）。
+                ExcludeLocalSubnets = SettingsParse.Int(map, "excludeLocalSubnets", ExcludeLocalSubnets,
+                    ExcludeLocalSubnetsMin, ExcludeLocalSubnetsMax, SettingsLogChannel);
+                FilterApps = SettingsParse.StringAllowEmpty(map, "filterApps", FilterApps);
+                FilterProtocol = SettingsParse.StringAllowEmpty(map, "filterProtocol", FilterProtocol);
+                FilterRemoteAddresses = SettingsParse.StringAllowEmpty(map, "filterRemoteAddresses", FilterRemoteAddresses);
+                FilterRemotePorts = SettingsParse.StringAllowEmpty(map, "filterRemotePorts", FilterRemotePorts);
+                FilterLocalAddresses = SettingsParse.StringAllowEmpty(map, "filterLocalAddresses", FilterLocalAddresses);
+                FilterLocalPorts = SettingsParse.StringAllowEmpty(map, "filterLocalPorts", FilterLocalPorts);
+                FilterAppClaims = SettingsParse.StringAllowEmpty(map, "filterAppClaims", FilterAppClaims);
+                TunnelInterfaceId = SettingsParse.StringAllowEmpty(map, "tunnelInterfaceId", TunnelInterfaceId);
+                ActivityProbe = SettingsParse.Bool(map, "activityProbe", ActivityProbe, SettingsLogChannel);
+                AppIdSample = SettingsParse.Int(map, "appIdSample", AppIdSample,
+                    AppIdSampleMin, AppIdSampleMax, SettingsLogChannel);
+                PlugInContextEnabled = SettingsParse.Bool(map, "plugInContext", PlugInContextEnabled, SettingsLogChannel);
+                ActivateForeground = SettingsParse.Bool(map, "activateForeground", ActivateForeground, SettingsLogChannel);
+                ProfileRememberCredentials = SettingsParse.Bool(map, "profileRememberCredentials",
+                    ProfileRememberCredentials, SettingsLogChannel);
+                ProfileAppTriggers = SettingsParse.Bool(map, "profileAppTriggers",
+                    ProfileAppTriggers, SettingsLogChannel);
+                ProfileTriggerApps = SettingsParse.StringAllowEmpty(map, "profileTriggerApps", ProfileTriggerApps);
+                ProfileMirrorRoutes = SettingsParse.Bool(map, "profileMirrorRoutes",
+                    ProfileMirrorRoutes, SettingsLogChannel);
+                Source = SettingsParse.FileName;
             }
             catch
             {
@@ -713,13 +1137,17 @@ namespace ClashUWP.Vpn
             //   非法值一律回落默认，并把原话留在日志里（口径同其他 settings 的形状闸门）。
             if (Ipv6ClientAddress.Length > 0 && !VpnPluginConfig.IsIpv6Literal(Ipv6ClientAddress))
             {
-                RollingLog.Warn("settings",
+                RollingLog.Warn(SettingsLogChannel,
                     $"ipv6ClientAddress 不是合法 IPv6 字面量（回落 profile 值）：{Ipv6ClientAddress}");
-                Ipv6ClientAddress = "";
+                // ★【1.0.133】这里原本写的是字面量 <c>""</c> —— 它和
+                //   <see cref="DefaultIpv6ClientAddress"/> 是同一个决定的两份定义
+                //   （空串的含义就是"用 profile 里的 <c>ClientIpV6</c>"）。
+                //   按本批口径：看到调用点上有默认值字面量就当缺陷。
+                Ipv6ClientAddress = DefaultIpv6ClientAddress;
             }
             if (!TryNormalizeV6Prefix(Ipv6FakeRange, out string normalizedFake6))
             {
-                RollingLog.Warn("settings",
+                RollingLog.Warn(SettingsLogChannel,
                     $"ipv6FakeRange 不是 ULA 的 IPv6 前缀（回落 {DefaultIpv6FakeRange}）：{Ipv6FakeRange}");
                 Ipv6FakeRange = DefaultIpv6FakeRange;
             }
@@ -733,7 +1161,7 @@ namespace ClashUWP.Vpn
             //   settings.txt 写 encapReturn=4 却被静默落回 2，"实验臂看着切换了、
             //   其实没切"。光看 settings.txt 永远发现不了，必须看读到什么。
             //   同时记 log=...：日志自己丢了多少行，决定这行以下还能不能信。
-            RollingLog.Info("settings",
+            RollingLog.Info(SettingsLogChannel,
                 $"src={Source} encapReturn={EncapReturn} receiveBatch={ReceiveBatch} " +
                 $"dnsInTunnel={(DnsIntoTunnel ? 1 : 0)} " +
                 $"residentBridge={(ResidentBridge ? 1 : 0)} nodeExclusions={(NodeExclusions ? 1 : 0)} " +
@@ -745,6 +1173,26 @@ namespace ClashUWP.Vpn
                 $"v6addr={(Ipv6ClientAddress.Length > 0 ? Ipv6ClientAddress : "(profile)")} " +
                 $"v6pool={Ipv6FakeRange} dnsConfig={(DnsConfigEnabled ? 1 : 0)} " +
                 $"{RollingLog.Diag()}");
+
+            // ★【1.0.138 · 补用批】新 15 个把手单独一行，而不是塞进上面那条已经十字段的行：
+            //   上面那条是既有取证脚本认得的形状，改它等于改机器契约；这一行只增不改。
+            //   同样是"本次真正生效的值"而不是 settings.txt 的原文 —— 这批全部是<b>默认开</b>
+            //   的能力位，最能骗人的形态恰好是"以为默认开着，其实被一行手滑的旧值关掉了"。
+            RollingLog.Info(SettingsLogChannel,
+                $"[补用批] excludeLocalSubnets={ExcludeLocalSubnets} selfSplit={SelfSplitTunnel} " +
+                $"filterApps={(FilterApps.Length == 0 ? "(空)" : FilterApps)} filterProto={FilterProtocol} " +
+                $"remAddr={(FilterRemoteAddresses.Length == 0 ? "(空)" : FilterRemoteAddresses)} " +
+                $"remPort={(FilterRemotePorts.Length == 0 ? "(空)" : FilterRemotePorts)} " +
+                $"locAddr={(FilterLocalAddresses.Length == 0 ? "(空)" : FilterLocalAddresses)} " +
+                $"locPort={(FilterLocalPorts.Length == 0 ? "(空)" : FilterLocalPorts)} " +
+                $"claims={(FilterAppClaims.Length == 0 ? "(空)" : FilterAppClaims)} " +
+                $"tunnelIfaceId={(TunnelInterfaceId.Length == 0 ? "(空→null)" : TunnelInterfaceId)} " +
+                $"activityProbe={(ActivityProbe ? 1 : 0)} appIdSample={AppIdSample} " +
+                $"plugInContext={(PlugInContextEnabled ? 1 : 0)} activateForeground={(ActivateForeground ? 1 : 0)} " +
+                $"profileRememberCredentials={(ProfileRememberCredentials ? 1 : 0)} " +
+                $"profileAppTriggers={(ProfileAppTriggers ? 1 : 0)} " +
+                $"profileTriggerApps={(ProfileTriggerApps.Length == 0 ? "(空)" : ProfileTriggerApps)} " +
+                $"profileMirror={(ProfileMirrorRoutes ? 1 : 0)}");
         }
 
         /// <summary>

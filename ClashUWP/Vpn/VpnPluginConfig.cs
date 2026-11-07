@@ -23,13 +23,62 @@ namespace ClashUWP.Vpn
     /// </summary>
     internal sealed class VpnPluginConfig
     {
-        // ── 官方硬上限（VpnChannel.Start 的 Remarks / 参数文档原文） ──────────────
-        // mtuSize     : "should be configured to be at most 1400"
-        // maxFrameSize: "should be <= 1500"
-        // 且 Remarks  : "The mtuSize must always be smaller than the maxFrameSize."
-        // 另外：Receive 池的 buffer 大小 = mtuSize，Send 池的 = maxFrameSize。
+        // ── 官方硬上限（★ 2026-10-28 现读，winrt-26100/28000 两条页面逐字相同）──────────
+        // 本工程调的是 V2 的 StartWithTrafficFilter，但 V2 页面<b>没有 Remarks</b>：
+        //   mtuSize / maxFrameSize 两段参数说明在 V1 Start 与 V2 StartWithTrafficFilter 上逐字一致，
+        //   而 "The mtuSize must always be smaller than the maxFrameSize." 只在 V1 的 Remarks 里出现。
+        //   ⇒ 下面每条引文都标了出处，别把 V1 的 Remarks 当成 V2 页面的原文。
+        // mtuSize      : "A UINT16 value specifying the MTU size of the VPN L3 network interface.
+        //                 This is also the size of the IVpnPacketBuffers in the Receive pool.
+        //                 This value should be configured to be at most 1400."
+        // maxFrameSize : "…specifying the max size of the frame defined by the VPN protocol
+        //                 encapsulation without counting the outerTunnelTransport. This is also
+        //                 the size of the IVpnPacketBuffers in the Send pool. This value should
+        //                 be configured as mtuSize + [size of encapsulation headers], and
+        //                 should be <=1500. If it would be greater than 1500 either mtuSize or
+        //                 encapsulation header size should be reduced as the platform limits
+        //                 the framesize to 1500."
+        // V1 Remarks   : "The mtuSize must always be smaller than the maxFrameSize."
+        // ⇒ 两件事是官方明文，不是我们的约定：① Receive 池 buffer 容量 = mtuSize、
+        //   Send 池 = maxFrameSize（所以注包时 <c>packet.Length > Buffer.Capacity</c>
+        //   的唯一含义是"内核回了个比 mtuSize 还长的包"，见 ClashVpnPlugin.InjectAppend）；
+        //   ② 我们这层 L3 直传<b>没有封装头</b>（官方那句 mtuSize+[encapsulation headers]
+        //   对本插件就是 +0），1500 只是"平台把帧长限死在 1500"那条上限，不违反任何约束。
         public const uint MtuHardLimit = 1400;
         public const uint MaxFrameHardLimit = 1500;
+
+        /// <summary>
+        /// ★【1.0.136 · 单一来源的下界】IPv6 要求的<b>最小链路 MTU</b> = 1280（RFC 8200 §5）。
+        ///
+        /// 【为什么这是产品约束而不是知识背景】官方内核直接用它当闸：
+        ///   本仓库桥所用的 <c>github.com/metacubex/gvisor</c>（go.mod 钉
+        ///   <c>v0.0.0-20260922041103-e2cbcd6e7400</c>，现读该 commit）
+        ///   <c>pkg/tcpip/header/ipv6.go:105</c> 的那个常量就是它：
+        ///   <c>IPv6MinimumMTU = 1280</c>（注释原文引 RFC 8200），而判定在
+        ///   <c>pkg/tcpip/network/ipv6/ipv6.go:2758 calculateNetworkMTU()</c>：
+        ///   <c>if linkMTU &lt; header.IPv6MinimumMTU { return 0, &amp;tcpip.ErrInvalidEndpointState{} }</c>，
+        ///   而它是<b>内核往本机写每一个 v6 包</b>都要走的一行
+        ///   （<c>ipv6.go:861 writePacket()</c>，其中 <c>:890</c> 调 <c>calculateNetworkMTU</c>）。
+        /// ⇒ mtu 一旦被配成 &lt;1280，默认档 2 下每一个 v6 包都写不出去，
+        ///   而本机协议栈与隧道都"照装"—— 那是纯黑洞，日志里只有超时。
+        /// 【为什么夹到边界而不是整格回落缺省】两端各按各的边界夹：1280 以下夹到 1280
+        ///   （它仍是合法值，且保住 v6 能跑），1400 以上夹到 1400（官方明文上限）；
+        ///   只有<b>读不出</b>和 0 才回落缺省 1400。三种处置都出声（<see cref="FrameSizeNote"/>）。
+        /// </summary>
+        public const uint Ipv6MinimumLinkMtu = 1280;
+
+        /// <summary>
+        /// 本 app 每个 VPN profile 的缺省 MTU。★ 前台生成 profile、插件缺省、内核种子块
+        ///   （<c>KernelConfig</c> 的 <c>mtu:</c> 行）全部引用这一格 —— 1400 在 C# 侧只出现在
+        ///   <see cref="MtuHardLimit"/> 一处，其余都是它的别名或引用。
+        /// 【这一批改了什么】值没改（一直是 1400），改的是<b>它出现在几个地方</b>：
+        ///   从前种子块、插件静态初值、两处手写 profile XML 各抄一份字面量，
+        ///   现在它们全部引用本常量（Docs/75）。
+        /// </summary>
+        public const uint DefaultMtu = MtuHardLimit;
+
+        /// <summary>缺省最大帧长 = 官方上限 1500；与 <see cref="DefaultMtu"/> 成对引用。</summary>
+        public const uint DefaultMaxFrame = MaxFrameHardLimit;
 
         /// <summary>分配给 VPN 接口的 IPv4 地址（本机这一侧）。</summary>
         public string ClientIpV4 { get; set; } = "10.7.0.2";
@@ -50,11 +99,31 @@ namespace ClashUWP.Vpn
         /// </summary>
         public string ClientIpV6 { get; set; } = "fd66:6:6600::2";
 
-        /// <summary>MTU。会被夹到 ≤ <see cref="MtuHardLimit"/>。</summary>
-        public uint Mtu { get; set; } = MtuHardLimit;
+        /// <summary>VPN 接口 MTU（官方：也是 Receive 池 buffer 的容量）。
+        /// ★【1.0.136】合法区间 <c>[1280, 1400]</c>，由 <see cref="ParseFrameSizes"/> 一处保证；
+        ///   属性本身仍可写（为了 <see cref="ToXml"/> 的对称），但<b>唯一的生产写点是 Parse</b>
+        ///   —— 前台侧只造默认对象，没有第二处赋值。</summary>
+        public uint Mtu { get; set; } = DefaultMtu;
 
-        /// <summary>最大帧长。会被夹到 ≤ <see cref="MaxFrameHardLimit"/> 且 > Mtu。</summary>
-        public uint MaxFrame { get; set; } = MaxFrameHardLimit;
+        /// <summary>最大帧长（官方：也是 Send 池 buffer 的容量）。
+        /// ★【1.0.136】合法区间 <c>[Mtu+1, 1500]</c>，同一处保证 —— 官方那条
+        ///   "mtuSize must always be smaller than the maxFrameSize" 从前靠 Parse 末尾的
+        ///   兜底减法维持（那一步会 uint 下溢，见 <see cref="ParseFrameSizes"/>），
+        ///   现在由区间的下界直接排除，末尾兜底已删。</summary>
+        public uint MaxFrame { get; set; } = DefaultMaxFrame;
+
+        /// <summary>
+        /// ★【1.0.136 · 出声通道】本次解析有没有把 mtu/maxFrame 夹过或回落过，原文在这里。
+        ///
+        /// 【为什么要出声】1.0.132/1.0.133 那条"越界回落必须出声"的纪律（Docs/71/72）
+        ///   第一次用到 profile 数值上：静默回落的代价是"用户/我们以为配了 9000，
+        ///   实际跑 1400"，而这条只能从日志看出来 —— 界面与快照都不显示 MTU。
+        /// 【消费点】<c>ClashVpnPlugin</c> 的 <c>ClashUWP: mtu=…</c> 诊断行与会话快照
+        ///   <c>FrameSizeNote=</c> 一行；空串 = 一个字节都没动。
+        /// 【为什么不进 <see cref="ToXml"/>】它是解析结果的注记，不是连接参数；写回 profile
+        ///   会让"下一轮 Parse 看到的输入"带上上一轮的诊断，那是个回声。
+        /// </summary>
+        public string FrameSizeNote { get; set; } = "";
 
         /// <summary>
         /// 要推给 VPN 接口的 DNS 服务器。
@@ -162,17 +231,10 @@ namespace ClashUWP.Vpn
             if (rawV6 != null && IsIpv6Literal(rawV6))
                 config.ClientIpV6 = rawV6;
 
-            if (uint.TryParse(Element(root, "mtu"), NumberStyles.None,
-                              CultureInfo.InvariantCulture, out uint mtu))
-            {
-                config.Mtu = Math.Min(mtu, MtuHardLimit);
-            }
-
-            if (uint.TryParse(Element(root, "maxFrame"), NumberStyles.None,
-                              CultureInfo.InvariantCulture, out uint maxFrame))
-            {
-                config.MaxFrame = Math.Min(maxFrame, MaxFrameHardLimit);
-            }
+            // ★【1.0.136 · 单一来源】mtu / maxFrame 的"读不出、为 0、越界、两格配反"四种形态
+            //   全部交给 ParseFrameSizes 一处处置（含出声）。这里只负责把元素原文取出来。
+            (config.Mtu, config.MaxFrame, config.FrameSizeNote) =
+                ParseFrameSizes(Element(root, "mtu"), Element(root, "maxFrame"));
 
 var dns = Elements(root, "dns");
             if (dns.Count > 0)
@@ -216,11 +278,77 @@ var dns = Elements(root, "dns");
             if (!string.IsNullOrWhiteSpace(rawName))
                 config.SubDisplayName = rawName;
 
-            // 兜底夹紧：mtu < maxFrame 是官方明文约束，配置写反了也不能让它违规。
-            if (config.Mtu >= config.MaxFrame)
-                config.Mtu = config.MaxFrame - 1;
-
+            // ★【1.0.136】这里原来有一条末尾兜底
+            //   （<c>if (config.Mtu >= config.MaxFrame) config.Mtu = config.MaxFrame - 1;</c>），已删：
+            //   "两格配反"现在是 <see cref="ParseFrameSizes"/> 的 maxFrame 下界（mtu+1），
+            //   留着一个减法兜底就是同一个决定的第二处实现 —— 而它自己还是个 bug（见那里的①）。
             return config;
+        }
+
+        /// <summary>
+        /// ★【1.0.136 · MTU 的单一来源】把 <c>&lt;mtu&gt;</c> / <c>&lt;maxFrame&gt;</c> 两段原文
+        ///   折成一对<b>必定合法</b>的值，外加一句出声（没有动过 = 空串）。
+        ///
+        /// 【为什么收成一处】这四件事从前散在三个地方（两个 <c>Math.Min</c> + Parse 末尾一条减法），
+        ///   每一处单独看都对，合起来留了两个洞：
+        ///   ① <b>uint 下溢</b>：<c>&lt;maxFrame&gt;0&lt;/maxFrame&gt;</c> → <c>Math.Min(0,1500)=0</c>，
+        ///      于是末尾那条兜底算出 <c>Mtu = 0 - 1 = 4294967295</c> 送进
+        ///      <c>VpnChannel.Start(mtuSize)</c> —— 官方明文 "at most 1400" 的那一格，
+        ///      而平台拿到的是 uint 的最大值。
+        ///   ② <b>没有下界</b>：<c>&lt;mtu&gt;100&lt;/mtu&gt;</c> 原样生效，默认档 2 下
+        ///      官方内核的 <c>calculateNetworkMTU</c> 对每一个 v6 出包返回
+        ///      <c>ErrInvalidEndpointState</c>（引用见 <see cref="Ipv6MinimumLinkMtu"/>）
+        ///      ⇒ v6 全灭而隧道照装。
+        ///
+        /// 【处置表（逐格都出声，除"没写"以外）】
+        ///   · 元素缺失 ⇒ 缺省（<see cref="DefaultMtu"/> / <see cref="DefaultMaxFrame"/>），不出声；
+        ///   · 读不出（非十进制无符号、含正负号/空格/科学计数）⇒ 缺省 + 出声；
+        ///   · 值为 0 ⇒ 缺省 + 出声（与桥侧 Go 的 <c>mtu == 0</c> 同口径："0 = 没指定"）；
+        ///   · mtu 越界 ⇒ 夹到 <c>[Ipv6MinimumLinkMtu, MtuHardLimit]</c> + 出声；
+        ///   · maxFrame 越界或配反 ⇒ 夹到 <c>[mtu+1, MaxFrameHardLimit]</c> + 出声。
+        /// 【为什么 mtu+1 不会溢出】mtu 已先夹到 ≤1400，1400+1 ≤ 1500 = 上界，
+        ///   区间恒非空 ⇒ "mtu &lt; maxFrame" 这条官方约束由构造成立，不再需要减法兜底。
+        /// </summary>
+        internal static (uint Mtu, uint MaxFrame, string Note) ParseFrameSizes(string? rawMtu, string? rawMaxFrame)
+        {
+            var notes = new List<string>();
+            uint mtu = ReadSize(rawMtu, DefaultMtu, Ipv6MinimumLinkMtu, MtuHardLimit, "mtu", notes);
+            // maxFrame 的下界跟着 mtu 走 —— 官方那句 "must always be smaller than the maxFrameSize"
+            //   在这一格里实现，而不是在调用方再减一次。
+            uint maxFrame = ReadSize(rawMaxFrame, DefaultMaxFrame, mtu + 1, MaxFrameHardLimit, "maxFrame", notes);
+            return (mtu, maxFrame, string.Join("；", notes));
+        }
+
+        /// <summary>
+        /// <see cref="ParseFrameSizes"/> 的一格：缺省 / 出声 / 夹界的唯一实现。
+        /// 参数名与 XML 元素名一致（<c>mtu</c> / <c>maxFrame</c>），出声的话术里就是它自己。
+        /// </summary>
+        private static uint ReadSize(string? raw, uint fallback, uint low, uint high,
+                                     string elementName, List<string> notes)
+        {
+            if (raw is null)
+                return fallback;                    // 没写 = 用缺省，这不是异常，不出声。
+
+            if (!uint.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out uint value)
+                || value == 0)
+            {
+                notes.Add($"{elementName}={raw} 读不出或为 0，按缺省 {fallback}");
+                return fallback;
+            }
+
+            if (value < low)
+            {
+                notes.Add($"{elementName}={value} 低于下界 {low}，夹到 {low}");
+                return low;
+            }
+
+            if (value > high)
+            {
+                notes.Add($"{elementName}={value} 高于上界 {high}，夹到 {high}");
+                return high;
+            }
+
+            return value;
         }
 
         /// <summary>生成下发给插件的那段自定义 XML（前台侧用）。</summary>

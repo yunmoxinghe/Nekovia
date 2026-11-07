@@ -117,7 +117,7 @@ namespace ClashUWP.Backend
         /// 与 <c>HealthMonitor.StatusUnreadable</c> 同值、同用途：<b>判据不可信</b>这个事实
         /// 本身要有一个值，绝不能混进 <c>Disconnected</c> 那一档。
         /// </summary>
-        internal const string StatusUnreadable = "状态读不出";
+        internal const string StatusUnreadable = SessionVocabulary.Unreadable;
 
         /// <summary>
         /// ★【1.0.96 · Docs/51】读<b>一条</b> profile 的连接状态，读不出回
@@ -146,6 +146,21 @@ namespace ClashUWP.Backend
             {
                 return StatusUnreadable;
             }
+        }
+
+        /// <summary>
+        /// ★【1.0.140 · Docs/82 §三.2】把一次清单读本摊平成 <see cref="ProfileReading"/>。
+        /// 本包条目<b>全收</b>（★ 含 <c>ClashUWP-Probe</c> / <c>ClashUWP-Dataface</c>）——
+        /// "要不要算探针"这件事只允许在 <see cref="SessionVocabulary"/> 那一层说一次，
+        /// 各处自己 <c>continue</c> 一次就是第二份词表，而第二份词表正是本批查出来的盲区。
+        /// </summary>
+        private static List<ProfileReading> ReadingsOf(IReadOnlyList<IVpnProfile> profiles)
+        {
+            var list = new List<ProfileReading>();
+            foreach (IVpnProfile p in profiles)
+                if (p is VpnPlugInProfile pp && IsOurs(pp))
+                    list.Add(new ProfileReading(pp.ProfileName ?? "", StatusOf(pp), true));
+            return list;
         }
 
         /// <summary>
@@ -251,6 +266,12 @@ namespace ClashUWP.Backend
                 AlwaysOn = false,
             };
 
+            // ★【1.0.138 · Docs/76 §三.8/§三.9】预配侧那两格（RememberCredentials / AppTriggers）。
+            //   为什么放在 ServerUris 之前：这两格与端点无关，失败也不该拦住建 profile。
+            string extras = ApplyProfileExtras(pluginProfile);
+            if (extras.Length > 0)
+                RollingLog.Info("profile-extras", $"新建基础profile：{extras}");
+
             // 【官方】ServerUris 是 IVpnProfile 的成员；sample 填一个占位 Uri。
             // 我们没有真实服务器（数据面在进程内），填本地占位。
             //
@@ -264,6 +285,95 @@ namespace ClashUWP.Backend
             // 【官方】AddProfileFromObjectAsync(IVpnProfile)："Creates a new VPN Profile based on
             //   the VpnProfile input object."
             return await ProfileStore.AddProfileFromObjectAsync(pluginProfile);
+        }
+
+        /// <summary>
+        /// ★【1.0.138 · Docs/76 §三.8/§三.9】预配层两格在一条 profile 对象上的落点。
+        ///
+        /// 【RememberCredentials】布尔，没有"别碰"这个状态 ⇒ 每次都<b>如实写</b>成把手值。
+        ///   我们是无凭据模型，这一格今天读回来只能是 <c>true</c> 而没人用它 ——
+        ///   它买的是"登录时那一次自动连真要凭据时，缓存位不是关着的"（§三.9 的第一步）。
+        ///
+        /// 【AppTriggers】★ 把手关时<b>一个都不碰</b>：预配层（MDM / ProfileXML / 设置页）
+        ///   可能自己配了触发器，把手关着还去 <c>Clear()</c> 等于替用户删掉一条自动连接规则。
+        ///   只有把手开时才整组重建，且条目语法与 <c>filterApps</c> 共用
+        ///   <see cref="VpnFilterSpec.ParseApps"/> —— 不在这里定义第二套文法。
+        ///   ⚠️ 写不写得进去本身就是 Docs/76 §三.8 要证伪的那一句（投影是 get-only 的
+        ///   <c>IList</c>，<c>Add</c> 是唯一写路）；失败不是"功能没开"，是<b>结论</b>，
+        ///   所以整段进判据行。**本方法永不抛**：预配侧的失败不该拦住建 profile。
+        /// </summary>
+        private static string ApplyProfileExtras(VpnPlugInProfile p)
+        {
+            var notes = new List<string>();
+
+            try
+            {
+                p.RememberCredentials = LocalSettings.ProfileRememberCredentials;
+                notes.Add($"remember={p.RememberCredentials}");
+            }
+            catch (Exception ex)
+            {
+                notes.Add($"remember=写失败({ex.GetType().Name})");
+            }
+
+            if (!LocalSettings.ProfileAppTriggers)
+            {
+                notes.Add("triggers=未改（profileAppTriggers=0）");
+                return string.Join(" ", notes);
+            }
+
+            try
+            {
+                var dropped = new List<string>();
+                List<VpnFilterSpec.App> apps = VpnFilterSpec.ParseApps(
+                    LocalSettings.ProfileTriggerApps, PackageFamilyName, dropped);
+
+                p.AppTriggers.Clear();
+                foreach (VpnFilterSpec.App a in apps)
+                    p.AppTriggers.Add(VpnAppIds.FromSpec(a));
+
+                notes.Add($"triggers={p.AppTriggers.Count}/{apps.Count} 丢弃={dropped.Count}");
+                foreach (string d in dropped)
+                    RollingLog.Warn("profile-extras", "触发条目被丢弃：" + d);
+            }
+            catch (Exception ex)
+            {
+                notes.Add($"triggers=写失败({ex.GetType().Name}:{ex.Message})");
+            }
+
+            return string.Join(" ", notes);
+        }
+
+        /// <summary>
+        /// 已有的 profile 与当前把手是否一致（供各条对账路径的 <c>same</c> 判据使用）。
+        /// <c>AppTriggers</c> 只在把手开时才构成义务：把手关 ⇒ 一律视为一致（见
+        /// <see cref="ApplyProfileExtras"/> 里"关着就不碰"的同一条理由）。
+        /// </summary>
+        private static bool ProfileExtrasMatch(VpnPlugInProfile p)
+        {
+            if (p.RememberCredentials != LocalSettings.ProfileRememberCredentials)
+                return false;
+            if (!LocalSettings.ProfileAppTriggers)
+                return true;
+
+            var dropped = new List<string>();
+            List<VpnFilterSpec.App> want = VpnFilterSpec.ParseApps(
+                LocalSettings.ProfileTriggerApps, PackageFamilyName, dropped);
+            if (p.AppTriggers.Count != want.Count)
+                return false;
+
+            var have = new List<string>();
+            foreach (VpnAppId id in p.AppTriggers)
+                have.Add(id.Value ?? "");
+            var wanted = new List<string>();
+            foreach (VpnFilterSpec.App a in want)
+                wanted.Add(a.Value);
+            have.Sort(StringComparer.OrdinalIgnoreCase);
+            wanted.Sort(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < have.Count; i++)
+                if (!string.Equals(have[i], wanted[i], StringComparison.OrdinalIgnoreCase))
+                    return false;
+            return true;
         }
 
         /// <summary>
@@ -364,6 +474,19 @@ namespace ClashUWP.Backend
             //   还是旧地址"要靠 <see cref="EnsureBaseProfileResultAsync"/> 的启动对账解决。
             string server = await ReadProfileServerOverrideAsync();
 
+            // ★【1.0.140 · Docs/82 §三.3】Add 之前<b>再判一次</b>：上面 :437 那一次判据到这里已经隔了
+            //   三笔删除（探测两条 + 基础一条），而删除本身要等收尾、等收尾的窗口里平台自动重拨 /
+            //   用户点连接 / 另一轮对账都能起会话。一次判据守四笔写 = 后面那几笔是在"没证据的时刻"写的。
+            //   代价照实写：这一轮不新建、欠给台账（ReconcileOwed），下次干净窗口补 —— 面板条目晚几秒出现。
+            (bool addWritable, string addProof) = await ProveStoreWriteSafeAsync();
+            if (!addWritable)
+            {
+                string holdAdd = $"删旧已做完，新建=跳过（{addProof} ⇒ 会话期间不往存储里 Add）" +
+                                 "：基础条目不缺出口 —— 下一轮对账（SyncSystemProfilesAsync）会再来一次";
+                RollingLog.Warn("profile-recreate", holdAdd);
+                return sb.Append(holdAdd).ToString();
+            }
+
             VpnManagementErrorStatus add = await AddProfileAsync(config, server);
             sb.Append($", 新建={add}, server={server}");
             if (add != VpnManagementErrorStatus.Ok)
@@ -425,7 +548,7 @@ namespace ClashUWP.Backend
                     {
                         if (p is not VpnPlugInProfile pp || !IsOurs(pp))
                             continue;
-                        if (pp.ProfileName is "ClashUWP-Probe" or "ClashUWP-Dataface")
+                        if (SessionVocabulary.IsProbeName(pp.ProfileName))
                             continue;
                         if (VpnPluginConfig.Parse(pp.CustomConfiguration).SubId.Length == 0)
                             continue;
@@ -760,17 +883,27 @@ namespace ClashUWP.Backend
         private static async Task<(bool Clean, string Proof)> ProveNoLiveSessionAsync(
             bool ownerUnknownIsDirty = true)
         {
+            // ★【1.0.140 · Docs/82 §三.2】"有没有会话"改走唯一词表 <see cref="SessionVocabulary"/>。
+            //   两处实质变化，都是僵尸条口的诞生面：
+            //   ① 探测条目不再按名字跳过 —— 它是<b>真的会拨号</b>的（<c>StartupProbes</c> 建完就
+            //      <c>ConnectProfileAsync</c>），旧写法在探针在飞的那几十秒里判"干净"，
+            //      于是订阅/基础条目的 Add·Update 落在"平台仍记着会话"的那一刻（官方背书的那条成因）。
+            //   ② 读数坏掉的条目仍<b>不</b>整轮拒绝 —— 否则本机那条中毒条目会把此后所有对账永久锁死
+            //      （这正是下面 :928 那段注释当初留口子的真实理由），但判据句必须带上"这几条看不见"，
+            //      不许再用"当前无活动会话"这种肯定句式冒充；逐条那一层照旧拦
+            //      （<c>EnsureSubscriptionProfileResultAsync</c> 里 <c>status != "Disconnected"</c> 就跳过）。
             IReadOnlyList<IVpnProfile> profiles = await ProfileStore.GetProfilesAsync();
             var ours = new List<string>();
+            var readings = new List<ProfileReading>();
             foreach (IVpnProfile p in profiles)
             {
                 if (p is not VpnPlugInProfile pp || !IsOurs(pp)) continue;
-                if (pp.ProfileName is "ClashUWP-Probe" or "ClashUWP-Dataface") continue;
                 ours.Add(pp.ProfileName);
                 string st = StatusOf(pp);
-                if (IsActiveSessionStatus(st))
-                    return (false, $"本包 [{pp.ProfileName}] 状态={st}");
+                readings.Add(new ProfileReading(pp.ProfileName ?? "", st, true));
             }
+            SessionScan scan = SessionVocabulary.Scan(readings);
+            if (scan.HasLiveSession) return (false, scan.Proof(""));
 
             string owner = "";
             string ownerNote = "";
@@ -789,14 +922,18 @@ namespace ClashUWP.Backend
                 foreach (string n in ours)
                     if (string.Equals(n, owner, StringComparison.OrdinalIgnoreCase))
                         return (false, $"默认路由就在本包条目 [{owner}] 上");
-                return (true, $"清单内无 Connected/Connecting，默认路由在「{owner}」");
+                return (true, scan.Proof($"默认路由在「{owner}」"));
             }
 
             if (ownerUnknownIsDirty)
                 return (false, ownerNote.Length > 0 ? ownerNote : "读不到持有默认路由的链路");
-            return (true, "清单内无 Connected/Connecting（" +
-                    (ownerNote.Length > 0 ? ownerNote + "，" : "默认路由归属读不到，") +
-                    "写入不需要这条判据）");
+            string looseNote = ownerNote.Length > 0
+                ? ownerNote + "，写入不需要这条判据"
+                : "默认路由归属读不到，写入不需要这条判据";
+            // 有坏读数时走 scan.Proof（它会明写"看不见哪几条"）；没有则保持既有措辞逐字不变。
+            return (true, scan.UnreadableNames.Count > 0
+                ? scan.Proof(looseNote)
+                : "清单内无 Connected/Connecting（" + looseNote + "）");
         }
 
         /// <summary>
@@ -827,10 +964,17 @@ namespace ClashUWP.Backend
         /// 【与删除那道闸的唯一区别】"默认路由归属读不到"在这里只降级成附注（整机没网时
         ///   不能因此连条目都建不出来）；删除路径照旧从严。见
         ///   <see cref="ProveNoLiveSessionAsync"/> 参数注释。
-        /// 【★ 一条已经中毒的旁观条目不挡写入】它的读数抛 ⇒ <see cref="StatusOf"/> 回
-        ///   <c>状态读不出</c>，那不是 <see cref="IsActiveSessionStatus"/> 里的会话态。
+        /// 【★ 一条已经中毒的旁观条目不挡写入 —— 但 1.0.140 起它必须被点名】
+        ///   它的读数抛 ⇒ <see cref="StatusOf"/> 回 <c>状态读不出</c>，那不是
+        ///   <see cref="IsActiveSessionStatus"/> 里的会话态 ⇒ <b>不</b>整轮拒绝，
         ///   否则本机现在就有的 <c>[星链机场]</c> 会把此后所有对账永久锁死。
-        ///   ★【1.0.110 · Docs/55 §八】这条口子是<b>明知故留</b>的，别再把它读成"写入闸能看见会话"：
+        ///   ★【1.0.140 · Docs/82 §三.2】旧写法到这里就停了：判据句回的是
+        ///   "清单内无 Connected/Connecting"，读的人以为闸看过了全场。现在 <see cref="SessionVocabulary"/>
+        ///   把坏读数的条目名收进 <c>UnreadableNames</c>，<c>Proof</c> 因此明写"这几条看不见、
+        ///   本句不是确认无会话"⇒ 口子还在（这是有意的代价），但它<b>不再伪装成看过</b>。
+        ///   ★ 同一批把"探针条目"从会话判定里<b>拿掉了跳过</b>：探针真的会拨号，
+        ///   旧写法在探针在飞时判"干净"，那就是官方背书的僵尸条目诞生时刻。
+        ///   ★【1.0.110 · Docs/55 §八】剩下的那句仍然要说清楚：闸看不见会话不等于没会话 ——
         ///   Docs/51 §七.4 两次实测证明"清单干净 + 默认路由在 WLAN"时平台仍可能回 <c>AlreadyConnected</c>。
         ///   切订阅那一路现在在<b>第一段</b>就把这种情形单独立成
         ///   <see cref="SwitchSeat.SessionStateUnknown"/>（照写；★ 1.0.113 起这一支会<b>先对读数坏掉的
@@ -974,9 +1118,14 @@ namespace ClashUWP.Backend
         internal static async Task<VpnPlugInProfile?> FindActiveSessionAsync()
         {
             IReadOnlyList<IVpnProfile> profiles = await ProfileStore.GetProfilesAsync();
-            bool NotProbe(VpnPlugInProfile pp) =>
-                pp.ProfileName is not ("ClashUWP-Probe" or "ClashUWP-Dataface");
+            bool NotProbe(VpnPlugInProfile pp) => !SessionVocabulary.IsProbeName(pp.ProfileName);
 
+            // ★【1.0.140 · Docs/82 §三.2】这里<b>仍然</b>排除探测条目，但语义要说清：本方法问的是
+            //   "<b>用户那一条会话是哪条</b>"（断开按钮 / 认领 / 切订阅收尾都拿它当目标对象），
+            //   不是"台上有没有会话"。后者一律走 <see cref="SessionVocabulary.Scan"/>
+            //   （写入闸、生效阶梯的 presence、删建后复核、坏读数分类 —— 这四处 1.0.140 起都算探针）。
+            //   若这里也算进探针，用户点"断开"时可能挑中一条 <c>Connecting</c> 的陈旧 probe
+            //   而把自己那条隧道留着 ⇒ 那是更坏的分歧，不是修复。
             return PickOurs(profiles, pp =>
                 NotProbe(pp) && IsActiveSessionStatus(StatusOf(pp)), out _);
         }
@@ -1010,19 +1159,19 @@ namespace ClashUWP.Backend
             }
 
             bool anyUnreadable = false;
-            foreach (IVpnProfile p in profiles)
+            // ★【1.0.140 · Docs/82 §三.2】presence 问的是"台上到底有没有会话"，
+            //   所以走 <see cref="SessionVocabulary"/> 且<b>算上探测条目</b>（旧写法按名字跳过，
+            //   探针在飞时这里回 NoSession ⇒ 生效阶梯会去"不动隧道"的相反方向）。
+            //   本方法原有的三态形状（LiveSession / Unreadable / NoSession）与出声措辞都不动，
+            //   只把"谁参与判定"换成那份唯一词表。
+            SessionScan scan = SessionVocabulary.Scan(ReadingsOf(profiles));
+            if (scan.HasLiveSession)
             {
-                if (p is not VpnPlugInProfile pp || !IsOurs(pp)) continue;
-                if (pp.ProfileName is "ClashUWP-Probe" or "ClashUWP-Dataface") continue;
-                string st = StatusOf(pp);
-                if (IsActiveSessionStatus(st))
-                {
-                    RollingLog.Info("sub-apply",
-                        $"读会话状态：[{pp.ProfileName}] 状态={st} ⇒ 会话活着");
-                    return SessionPresence.LiveSession;
-                }
-                if (st == StatusUnreadable) anyUnreadable = true;
+                RollingLog.Info("sub-apply",
+                    $"读会话状态：{string.Join("、", scan.Live)} ⇒ 会话活着");
+                return SessionPresence.LiveSession;
             }
+            anyUnreadable = scan.UnreadableNames.Count > 0;
 
             string verdict = anyUnreadable
                 ? "有条目读数坏掉 ⇒ 不可知" : "全部读得出来且都不是会话态 ⇒ 无会话";
@@ -1041,7 +1190,7 @@ namespace ClashUWP.Backend
         ///   <b>尺子保留、闸删掉</b> —— 这把尺子本身是官方的，不是我们的 hook。
         /// </summary>
         private static bool IsActiveSessionStatus(string status) =>
-            status is "Connected" or "Connecting";
+            SessionVocabulary.IsActive(status);
 
         // ★★★【1.0.93 · 本批删除】ConnectingRefusalPrefix / SameProfile / RefreshForDialAsync。
         //   三个都是上面那道闸的配件：Connecting 态的拒绝措辞、"目标就是当前会话就不用收尾"的比对、
@@ -1189,6 +1338,9 @@ namespace ClashUWP.Backend
                         CustomConfiguration = custom,
                     };
                     fresh.ServerUris.Add(serverUri);
+                    string subExtras = ApplyProfileExtras(fresh);
+                    if (subExtras.Length > 0)
+                        RollingLog.Info("profile-extras", $"新建订阅profile[{name}]：{subExtras}");
 
                     VpnManagementErrorStatus add = await ProfileStore.AddProfileFromObjectAsync(fresh);
                     string addedMsg = $"订阅profile[{name}] subId={subId} 新建={add}";
@@ -1205,8 +1357,12 @@ namespace ClashUWP.Backend
                                   existing.ServerUris[0].ToString() == serverUri.ToString();
                 bool same = existing.ProfileName == name
                             && existing.RequireVpnClientAppUI == AppSettings.PanelMultiEntry
-                            && VpnPluginConfig.Parse(existing.CustomConfiguration).SubId == subId
-                            && sameServer;
+                            && SubscriptionManager.IdEquals(
+                                   VpnPluginConfig.Parse(existing.CustomConfiguration).SubId, subId)
+                            && sameServer
+                            // ★【1.0.138】预配侧两格也算"内容一致"的一部分，
+                            //   否则改了把手永远等不到一次更新（对账认为本来就对）。
+                            && ProfileExtrasMatch(existing);
                 if (same)
                 {
                     // 已就位 ⇒ 这条不再欠着（上轮欠的账在这一刻其实被"本来就一致"销掉了）。
@@ -1247,6 +1403,9 @@ namespace ClashUWP.Backend
                 existing.CustomConfiguration = custom;
                 existing.ServerUris.Clear();
                 existing.ServerUris.Add(serverUri);
+                string updExtras = ApplyProfileExtras(existing);
+                if (updExtras.Length > 0)
+                    RollingLog.Info("profile-extras", $"更新订阅profile[{name}]：{updExtras}");
 
                 VpnManagementErrorStatus upd = await ProfileStore.UpdateProfileFromObjectAsync(existing);
                 string updMsg = $"订阅profile[{name}] subId={subId} 更新={upd}";
@@ -1319,7 +1478,10 @@ namespace ClashUWP.Backend
                 bool same = existing.ProfileName == ProfileName
                             && existing.RequireVpnClientAppUI == !AppSettings.PanelMultiEntry
                             && VpnPluginConfig.Parse(existing.CustomConfiguration).SubId.Length == 0
-                            && sameServer;
+                            && sameServer
+                            // ★【1.0.138】预配侧两格（remember/triggers）也算"内容一致"，
+                            //   否则改了把手之后这条永远被判"已就位"、写不进去。
+                            && ProfileExtrasMatch(existing);
                 if (same)
                 {
                     await ReconcileOwed.ClearAsync(ReconcileOwed.BaseKey);
@@ -1355,6 +1517,9 @@ namespace ClashUWP.Backend
                 existing.CustomConfiguration = new VpnPluginConfig().ToXml();
                 existing.ServerUris.Clear();
                 existing.ServerUris.Add(serverUri);
+                string baseExtras = ApplyProfileExtras(existing);
+                if (baseExtras.Length > 0)
+                    RollingLog.Info("profile-extras", $"更新基础profile：{baseExtras}");
 
                 VpnManagementErrorStatus upd = await ProfileStore.UpdateProfileFromObjectAsync(existing);
                 string updMsg = $"基础profile[{ProfileName}] 更新={upd}（{why}）";
@@ -1475,12 +1640,18 @@ namespace ClashUWP.Backend
         /// ★【1.0.62】按 subId 找我们的订阅 profile：遍历同 PFN 的 profile，解析 CustomConfiguration 里的 subId。
         /// ★【1.0.79 · Docs/30 §8-F】口径改为 <see cref="IsOurs"/>（同家族优先，名字族兜底）：
         ///   只按家族匹配时，换证书之后这条会"找不到 profile"，而面板里明明挂着那条订阅。
+        /// ★【1.0.133.2】命中判据走 <see cref="SubscriptionManager.IdEquals"/>（唯一口径）：
+        ///   以前这里是 <c>SubId == subId</c>（区分大小写），而 prune 的 keep 集（本文件 1400 行附近）
+        ///   是 <c>HashSet(…, OrdinalIgnoreCase)</c> ⇒ 同一条订阅在两个判据里可以一个是"在用"、
+        ///   一个是"没找到"，表现就是"面板里挂着两条只差大小写的条目，旧的还删不掉"
+        ///   （Docs/30 §8-F 那类重复条目形状的另一种成因）。<b>本轮未上机验证</b>，
+        ///   因为造它要真往 pbk 里写过一份大小写不同的条目；判据口径本身已与 prune 对齐。
         /// </summary>
         private static async Task<VpnPlugInProfile?> FindProfileBySubIdAsync(string subId)
         {
             IReadOnlyList<IVpnProfile> profiles = await ProfileStore.GetProfilesAsync();
             VpnPlugInProfile? pp = PickOurs(profiles,
-                p => VpnPluginConfig.Parse(p.CustomConfiguration).SubId == subId,
+                p => SubscriptionManager.IdEquals(VpnPluginConfig.Parse(p.CustomConfiguration).SubId, subId),
                 out bool foreign);
             if (pp != null && foreign)
                 RollingLog.Warn("profile-find",
@@ -1558,7 +1729,10 @@ namespace ClashUWP.Backend
                 return await ClassifyNoReadableSessionAsync();
 
             string name = current.ProfileName;
-            if (VpnPluginConfig.Parse(current.CustomConfiguration).SubId == targetSubId)
+            // ★【1.0.133.2】"会话是不是已经在目标订阅上"走唯一口径（理由见 <see cref="SubscriptionManager.IdEquals"/>）：
+            //   这里是"判成两份就要白拆一次会话"的那一格，而同一文件 1400 行的 prune keep 集
+            //   早就是大小写不敏感的 —— 两处口径不一致时，find 说"没有这条"、prune 说"这条在用"。
+            if (SubscriptionManager.IdEquals(VpnPluginConfig.Parse(current.CustomConfiguration).SubId, targetSubId))
             {
                 string same = $"先断开=会话已经在 [{name}] 上，无需拆";
                 RollingLog.Info("profile-switch", same);
@@ -1640,7 +1814,9 @@ namespace ClashUWP.Backend
             foreach (IVpnProfile p in profiles)
             {
                 if (p is not VpnPlugInProfile pp || !IsOurs(pp)) continue;
-                if (pp.ProfileName is "ClashUWP-Probe" or "ClashUWP-Dataface") continue;
+                // ★【1.0.140 · Docs/82 §三.2】不再跳过探测条目：这一支的<b>动作</b>就是"对读不出的那条
+                //   逐条发断开"（1.0.113 起的形状），一条读数坏掉的陈旧 probe 恰恰是最该被这一手带走的。
+                //   排除它 = 让它永远留在清单里，而所有 presence 判据从 1.0.140 起都会算它 ⇒ 对账被自己锁死。
                 if (StatusOf(pp) == StatusUnreadable) unreadable.Add(pp);
             }
 
@@ -1785,7 +1961,8 @@ namespace ClashUWP.Backend
             foreach (IVpnProfile p in profiles)
             {
                 if (p is not VpnPlugInProfile pp || !IsOurs(pp)) continue;
-                if (pp.ProfileName is "ClashUWP-Probe" or "ClashUWP-Dataface") continue;
+                // ★【1.0.140 · Docs/82 §三.2】删建后复核要的是"台上到底还有没有东西"，
+                //   跳过探测条目就等于给自己发一张"确认干净"的假条 —— 一处也不许多出来。
                 string st = StatusOf(pp);
                 if (st == StatusUnreadable) still.Add($"[{pp.ProfileName}]");
                 else if (IsActiveSessionStatus(st)) active.Add($"[{pp.ProfileName}]={st}");
@@ -1857,7 +2034,7 @@ namespace ClashUWP.Backend
             foreach (IVpnProfile p in profiles)
             {
                 if (p is not VpnPlugInProfile pp || !IsOurs(pp)) continue;
-                if (pp.ProfileName is "ClashUWP-Probe" or "ClashUWP-Dataface") continue;
+                if (SessionVocabulary.IsProbeName(pp.ProfileName)) continue;
                 if (StatusOf(pp) == "Connected")
                     names.Add(pp.ProfileName);
             }
@@ -1877,8 +2054,7 @@ namespace ClashUWP.Backend
         private static async Task<VpnPlugInProfile?> FindConnectedProfileAsync()
         {
             IReadOnlyList<IVpnProfile> profiles = await ProfileStore.GetProfilesAsync();
-            bool NotProbe(VpnPlugInProfile pp) =>
-                pp.ProfileName is not ("ClashUWP-Probe" or "ClashUWP-Dataface");
+            bool NotProbe(VpnPlugInProfile pp) => !SessionVocabulary.IsProbeName(pp.ProfileName);
 
             VpnPlugInProfile? connected = PickOurs(profiles,
                 pp => NotProbe(pp) && StatusOf(pp) == "Connected", out _);
@@ -2037,13 +2213,19 @@ namespace ClashUWP.Backend
         /// </summary>
         public static async Task<string> ProbeConnectAsync()
         {
-            const string probeName = "ClashUWP-Probe";
+            const string probeName = SessionVocabulary.ProbeName;
             var sb = new StringBuilder();
 
-            // 只放一条文档保留段路由，绝不写 0.0.0.0/0，也不写 dns。
-            const string safeConfig =
-                "<clash><clientIpV4>10.7.0.2</clientIpV4><mtu>1400</mtu>" +
-                "<maxFrame>1500</maxFrame><route>203.0.113.0/24</route></clash>";
+            // 只放一条文档保留段路由，绝不写 0.0.0.0/0。
+            // ★【1.0.136 · schema 单一来源】同 StartupProbes 那一处：这段 XML 从前是手抄的
+            //   第二份 schema（10.7.0.2 / 1400 / 1500 各抄一遍），现在走 ToXml()。
+            //   【解析结果逐字不变】从前"不写 dns / 不写 excludeRoute / 不写 clientIpV6"
+            //   靠的是 <c>Parse</c> 回落到缺省；现在这三格显式写的正是同一批缺省值 ——
+            //   插件拿到的对象一个字段都没变，变的只有 profile 里存的文本。
+            var safeProbeConfig = new VpnPluginConfig();
+            safeProbeConfig.IncludeRoutes.Clear();
+            safeProbeConfig.IncludeRoutes.Add("203.0.113.0/24");
+            string safeConfig = safeProbeConfig.ToXml();
 
             var cases = new (string Label, string Server, bool Ui)[]
             {
@@ -2069,6 +2251,19 @@ namespace ClashUWP.Backend
                     string skip = $"跳过=已有活动会话 [{live.ProfileName}]（官方建模至多一条，探测不得并行拨号）";
                     RollingLog.Warn("probe-connect", skip);
                     sb.AppendLine($"[{label}] {skip}");
+                    continue;
+                }
+
+                // ★【1.0.140 · Docs/82 §三.2】探测是"删 + 建 + 拨"三笔存储写，所以它和正式条目
+                //   一样要过那道"台上有没有会话"的判据（这一处从 1.0.140 起算上探测条目自己）。
+                //   少这一步就是 Docs/82 §二.2 那条链：陈旧 probe 停在 Connecting ⇒ 每轮诊断都在
+                //   "平台仍记会话"的时刻 Add，而坏句柄一旦诞生就只有重启能带走。
+                (bool probeWritable, string probeProof) = await ProveStoreWriteSafeAsync();
+                if (!probeWritable)
+                {
+                    string skip2 = $"跳过=写入闸未放行（{probeProof}）⇒ 会话期间不建探测条目";
+                    RollingLog.Warn("probe-connect", skip2);
+                    sb.AppendLine($"[{label}] {skip2}");
                     continue;
                 }
 

@@ -82,7 +82,11 @@ namespace ClashUWP.Backend
             var profiles = await SubscriptionManager.ListAsync();
             DateTime? fetchedAt = null;
             foreach (var p in profiles)
-                if (p.Id == active.Id) fetchedAt = p.FetchedAt;
+                // ★【1.0.133.2】判"是不是生效那一份"走唯一口径（<see cref="SubscriptionManager.IdEquals"/>）：
+                //   这里以前用 <c>p.Id == active.Id</c>（区分大小写），而 id 的 casing 在
+                //   <c>subActive=</c> 的值与 <c>{id}.yaml</c> 的文件名上可以不一致 ⇒ 找不到就是
+                //   <c>fetchedAt=null</c>，这一拍"没有上次"⇒ 永远不更新，且一声不出。
+                if (SubscriptionManager.IdEquals(p.Id, active.Id)) fetchedAt = p.FetchedAt;
 
             // ★★【1.0.122 · 这里不再读会话状态】原先每一拍先 <c>ProfileGate.StatusAsync()</c>
             //   再据此 Skip，为的是"别把在跑的隧道换掉"。现读 Verge：自动与手动同一个

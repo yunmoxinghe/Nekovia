@@ -68,6 +68,13 @@ namespace ClashUWP.Vpn
             "['*.lan', 'localhost', '+.localdomain', '+.msftconnecttest.com', '+.msftncsi.com']";
 
         /// <summary>
+        /// ★【1.0.135 · 权威键表】<see cref="FakeIpFilter"/> 的对外读入口。
+        /// 表在 <see cref="ConfigAuthority"/>（另一个文件、同一个装配），它要写这一格就得读这个值；
+        /// 而"清单内容"本身不许有第二份 —— 所以给读方法而不是把常量搬出去再抄一遍。
+        /// </summary>
+        internal static string FakeIpFilterValue() => FakeIpFilter;
+
+        /// <summary>
         /// 把订阅/前台 YAML 改成"本插件能跑通数据面"的形态。
         /// 输入不是 YAML（比如内置兜底那份 JSON）时原样返回。任何异常原样返回 ——
         /// 改写失败最多退回到 redir-host 的老行为，绝不能让 Connect 抛在平台回调里。
@@ -101,6 +108,13 @@ namespace ClashUWP.Vpn
                 }
 
                 List<string> lines = new(yaml.Replace("\r\n", "\n").Split('\n'));
+                // ★【1.0.135 · capture】"这一档该写哪些格、每格什么值、用户的话算不算"
+                //   在这一次算完（对照 Clash Verge 的 AuthoritativeFields::capture）。
+                //   下面三个写手（顶层 / dns / tun）与覆盖那一路都只<b>读</b>这张表，
+                //   不再各自判断档位 —— 那正是 1.0.132/133/134 一路在收的"同一个决定写两遍"，
+                //   而 dns 侧写过三遍（块写法一段 if、行内一份 pin 列表、覆盖一路硬编码 if）。
+                AuthorityPlan plan = AuthorityPlan.Capture(ipv6Arm, ipv6FakeRange, dns);
+
                 // ★【1.0.39 · G7】顶层 ipv6 必须在 dns/tun 之前 —— mihomo 的
                 //   config.go:716 `parseIPV6(rawCfg)` 的注释原文就是 "must before DNS and Tun"，
                 //   而它的实现（:1680-1682）在开关关闭或本机无全局 v6 时会把
@@ -116,16 +130,25 @@ namespace ClashUWP.Vpn
                 //   <c>RawTun.Inet6Address</c> 默认 <c>fdfe:dcba:9876::1/126</c> —— 所以在
                 //   有全局 v6 的宿主上，档 0 的内核栈本来就可能带 v6 地址。快照里的
                 //   <c>v6栈=</c> 只反映<b>档位意图</b>，不是实测值；别拿它当"本机没有 v6"的证据。
-                if (ipv6Arm >= 1)
-                    EnsureTopLevelIpv6(lines, ipv6Arm >= 2);
-                string poolNote = EnsureDnsBlock(lines, ipv6Arm, ipv6FakeRange);
-                EnsureTunBlock(lines, ipv6Arm, ipv6FakeRange);
-                // ★【1.0.40 · DNS 可配】覆盖必须叠在 EnsureDnsBlock 之后：
-                //   后者为了数据面会强制 enhanced-mode=fake-ip 并补默认池，
-                //   用户在这份文件里写的值应当<b>覆盖</b>那些默认，而不是被它们覆盖。
-                ApplyDnsOverrides(lines, dns, ipv6Arm, ipv6FakeRange, out dnsNote);
-                if (poolNote.Length > 0)
-                    dnsNote = poolNote + "；" + dnsNote;
+                string topNote = ApplyTopRows(lines, plan);
+
+                // ★【1.0.40 · DNS 可配】覆盖与派生值现在是<b>同一次</b>写入：
+                //   表里的行已经折好了用户的话（<c>AuthorityPlan.Fold</c>），
+                //   所以块写法与行内写法拿的是同一份结果 —— 1.0.134 之前行内拿不到覆盖，
+                //   就是因为覆盖那一路只在块写法上跑。
+                var dnsWrites = new List<RowWrite>();
+                string poolNote = EnsureDnsBlock(lines, plan, dnsWrites);
+                string tunNote = EnsureTunBlock(lines, plan);
+                string overrideNote = DescribeOverrides(dns, plan, dnsWrites);
+                // ★【1.0.134】tun 侧的出声并进同一行：行内写法改了什么 / 为什么只按旧正则改，
+                //   都该在快照里看得见（这两支以前一条都不出）。
+                // ★【1.0.135】块写法这一支也一并出声了（以前"改了也不吭声"是唯一没出声的代价格），
+                //   顶层那一格同理（档 ≥1 而顶层 ipv6 是块父键时以前静默不改）。
+                if (topNote.Length > 0)
+                    poolNote = poolNote.Length > 0 ? topNote + "；" + poolNote : topNote;
+                if (tunNote.Length > 0)
+                    poolNote = poolNote.Length > 0 ? poolNote + "；" + tunNote : tunNote;
+                dnsNote = poolNote.Length > 0 ? poolNote + "；" + overrideNote : overrideNote;
                 LockUrlTestTolerance(lines);
                 InjectAppSplitRules(lines, split, out splitNote);
 
@@ -166,404 +189,624 @@ namespace ClashUWP.Vpn
         // ── 实现细节 ────────────────────────────────────────────────────────
 
         /// <summary>
-        /// <c>dns:</c> 块：enhanced-mode 强制 fake-ip，缺 fake-ip-range / fake-ip-filter 就补。
-        /// 没有 dns 块时（订阅只写代理不写 DNS 的情况）追加一个最小可用块。
-        /// 返回值：需要让用户看见的改写说明（空串 = 没有），由 <see cref="Transform"/> 并进 dnsNote。
+        /// <c>dns:</c> 段的写手。★【1.0.135 · 行表驱动】本方法不再判断档位：
+        /// 该写哪些格、每格写什么值、用户的话算不算，全在 <see cref="AuthorityPlan"/> 里 ——
+        /// <c>ipv6Arm</c> 与 <c>ipv6FakeRange</c> 只在 <c>Capture</c> 那一次参与决策。
+        /// 这一支以前自己写着六格（enhanced-mode 强制、range/filter 缺才补、
+        /// 档 ≥1 的 ipv6、档 2 的 range6 同源比对），<see cref="EnsureInlineDnsLine"/>
+        /// 再照抄一份行内 pin，<see cref="ApplyDnsOverrides"/> 第三份"用户能不能覆盖"的硬编码 if。
+        ///
+        /// 【三条形状分支，落的是同一张表】
+        ///   · 顶层没有 <c>dns:</c> ⇒ 先插<b>最小可用块</b>模板（其中 v6 那两行也从表里取值，
+        ///     所以"档 0 不写、档 1 写 false、档 2 写生效池"只有一处定义），再照常跑一遍行表：
+        ///     模板已经满足的行一个字节不动，用户覆盖的行落进块尾 —— 与 1.0.134 之前
+        ///     "模板 + 二次覆盖遍历"的产物逐字相同；
+        ///   · <c>dns: {…}</c> 行内 ⇒ <see cref="EnsureInlineDnsLine"/>（同一批行；
+        ///     1.0.134 之前这一支拿不到用户覆盖，就是因为覆盖那一路只在块写法上跑）；
+        ///   · 块写法 ⇒ <see cref="ApplyRowsToBlock"/>。
+        ///
+        /// 【返回值】"改了哪些格"的出声。<b>★ 1.0.135 起块写法这一支也出声</b>：
+        ///   以前它只有档 2 换池那格留一句，其余"改完不动声色"，而 run 25 那类代价
+        ///   事后只能靠猜。<paramref name="writes"/> 逐行记下结果，
+        ///   <see cref="DescribeOverrides"/> 据此算"应用 N 项 / 哪格被丢掉"。
         /// </summary>
-        private static string EnsureDnsBlock(List<string> lines, int ipv6Arm, string ipv6FakeRange)
+        private static string EnsureDnsBlock(List<string> lines, AuthorityPlan plan, List<RowWrite> writes)
         {
-            string note = "";
+            IReadOnlyList<AuthorityRow> rows = Rows(plan, ConfigSection.Dns);
             int start = FindTopLevelKey(lines, "dns");
             if (start >= 0 && IsInlineBlock(lines, start))
-                return "";   // 见 IsInlineBlock：行内流式写法别改，一改就把 YAML 改坏
+                return EnsureInlineDnsLine(lines, start, rows, writes);
             if (start < 0)
             {
-                // 顶层没有 dns：插到文件末尾。注意前面必须已有换行收尾。
-                if (lines.Count > 0 && lines[^1].Trim().Length > 0)
-                    lines.Add("");
-                lines.Add("dns:");
-                lines.Add("    enable: true");
-                // 档 2 要 AAAA 回假 IP；档 1 明确不答 AAAA（泄漏封堵的一半）。
-                // 档 0 不写：mihomo 的 <c>dns.ipv6</c> 默认就是 false（Meta config.go
-                // 的 <c>DefaultRawConfig</c>），写出来等于把"档 0 一个字节都不碰"的契约
-                // 破在新建块里（对照 Verge 源码时发现的）。
-                if (ipv6Arm >= 1)
-                    lines.Add(ipv6Arm >= 2 ? "    ipv6: true" : "    ipv6: false");
-                lines.Add("    default-nameserver: [223.5.5.5, 119.29.29.29]");
-                lines.Add("    enhanced-mode: fake-ip");
-                lines.Add($"    fake-ip-range: {FakeIpRange}");
-                if (ipv6Arm >= 2)
-                    lines.Add($"    fake-ip-range6: {ipv6FakeRange}");
-                lines.Add($"    fake-ip-filter: {FakeIpFilter}");
-                lines.Add("    nameserver: ['https://doh.pub/dns-query', 'https://dns.alidns.com/dns-query']");
-                lines.Add("    fallback: ['https://223.5.5.5/dns-query', 'https://223.6.6.6/dns-query']");
+                AppendMinimalDnsBlock(lines, plan);
+                start = FindTopLevelKey(lines, "dns");
+            }
+            if (start < 0)
+            {
+                // 防御分支：刚插的 `dns:` 在第 0 列，正常进不来。
+                //   留下来的意义是让"覆盖一条没落"这件事照旧出声（同 1.0.40 的那句措辞）。
+                foreach (AuthorityRow row in rows)
+                {
+                    if (row.FromUser)
+                        writes.Add(new RowWrite(ConfigSection.Dns, row.Key, true,
+                                                RowWrite.ShapeRefused, "配置里没有 dns 块"));
+                }
                 return "";
             }
-
-            int end = EndOfBlock(lines, start);
-            int indent = ChildIndent(lines, start, end);
-
-            int enhanced = FindKeyInRange(lines, start + 1, end, "enhanced-mode");
-            if (enhanced < 0)
-            {
-                lines.Insert(start + 1, new string(' ', indent) + "enhanced-mode: fake-ip");
-                enhanced = start + 1;
-                end++;
-            }
-            else
-            {
-                // 同 tun 的 dns-hijack：值为空说明它是"块序列/块映射的父键"，
-                // 整行替换会留下孤儿行把 YAML 改坏（run 25 的内核启动失败就是这么来的）。
-                if (ValueOf(lines[enhanced]).Length == 0)
-                    return "";
-                lines[enhanced] = KeyLine(lines[enhanced], "enhanced-mode", "fake-ip");
-            }
-
-            // fake-ip-range / fake-ip-filter 紧跟 enhanced-mode，缩进照它，YAML 读起来也顺。
-            string keyIndent = LeadingSpaces(lines[enhanced]);
-            if (FindKeyInRange(lines, start + 1, end, "fake-ip-range") < 0)
-            {
-                lines.Insert(enhanced + 1, keyIndent + $"fake-ip-range: {FakeIpRange}");
-                end++;
-            }
-            if (FindKeyInRange(lines, start + 1, end, "fake-ip-filter") < 0)
-            {
-                int at = FindKeyInRange(lines, start + 1, end, "fake-ip-range");
-                lines.Insert(at + 1, keyIndent + $"fake-ip-filter: {FakeIpFilter}");
-                end++;
-            }
-
-            // ★【1.0.39 · G7】以下两项只在档 ≥1 时动。档 0（默认）逐字保持订阅原文，
-            //   连"订阅里写了 ipv6: true"也不碰 —— 那是本批之前的行为。
-            if (ipv6Arm >= 1)
-            {
-                string want = ipv6Arm >= 2 ? "true" : "false";
-                int ipv6Key = FindKeyInRange(lines, start + 1, end, "ipv6");
-                if (ipv6Key < 0)
-                {
-                    lines.Insert(enhanced + 1, keyIndent + "ipv6: " + want);
-                    end++;
-                }
-                else if (ValueOf(lines[ipv6Key]).Length > 0)
-                {
-                    lines[ipv6Key] = KeyLine(lines[ipv6Key], "ipv6", want);
-                }
-                // 值为空 ⇒ 是块形状，别整行替换（同上面 enhanced-mode 的理由）。
-
-                // ★【1.0.129】档 2 的 v6 池必须与 include 路由、<c>tun.inet6-address</c> 同源：
-                //   后两者都由调用方传来的 <paramref name="ipv6FakeRange"/> 推出，DNS 池若沿用它
-                //   就多出第二个来源。订阅写一个不同的池（甚至非 ULA，比如 Verge 模板的
-                //   <c>2001:2::/64</c>）时，解析出的假 v6 落不进隧道路由 —— 档 2 的"全链路"
-                //   会断在 DNS 上，而配置看起来一切正常。
-                //   ⇒ 档 2 一律由插件统一下发；换池只走 settings.txt <c>ipv6FakeRange</c>
-                //     或 dns-config.txt <c>fake-ip-range6</c>（后者已折进 ipv6FakeRange）。
-                //   档 1 不动它：顶层 false 会让 parseIPV6 在解析时清空，改原文没有收益。
-                if (ipv6Arm >= 2)
-                {
-                    int r6 = FindKeyInRange(lines, start + 1, end, "fake-ip-range6");
-                    if (r6 < 0)
-                    {
-                        int at = FindKeyInRange(lines, start + 1, end, "fake-ip-range");
-                        if (at < 0) at = enhanced;
-                        lines.Insert(at + 1, keyIndent + $"fake-ip-range6: {ipv6FakeRange}");
-                        end++;
-                    }
-                    else if (ValueOf(lines[r6]).Length == 0)
-                    {
-                        note = "fake-ip-range6(块写法，未替换；池可能与路由不一致)";
-                    }
-                    else if (!SameV6Pool(ValueOf(lines[r6]), ipv6FakeRange))
-                    {
-                        string cur = ValueOf(lines[r6]);
-                        lines[r6] = KeyLine(lines[r6], "fake-ip-range6", ipv6FakeRange);
-                        note = $"档2 覆盖订阅 fake-ip-range6={cur}→{ipv6FakeRange}";
-                    }
-                }
-            }
-            return note;
+            return ApplyRowsToBlock(lines, "dns", start, rows, writes);
         }
 
         /// <summary>
-        /// 顶层 <c>ipv6: true/false</c>。★【1.0.39 · G7】mihomo 的 <c>parseIPV6</c>
-        /// （<c>config.go:716/:1679-1682</c>）在它关闭时会把 <c>tun.inet6-address</c> 与
-        /// <c>dns.fake-ip-range6</c> 清空 —— 所以"想开 v6"必须开这一项（档 2），
-        /// 而【1.0.126】起"档 1"也显式写 <c>false</c>：档 1 的语义是堵泄漏且内核不转发 v6，
-        /// 不碰订阅原文会让同一个档 1 在不同机场下内核 v6 能力不同，
-        /// 且 2 降回 1 时磁盘上留着上一轮的 true。
-        /// ★ 档 0 仍然一个字节都不碰（那是"与 1.0.69 逐字一致"的凭据）。
-        /// 已有键且是标量就改写；值为空（块形状）则不动，不拿 YAML 冒险。
+        /// 顶层没有 <c>dns:</c> 时的<b>最小可用块</b>模板（订阅只写代理不写 DNS 的情况）。
+        /// ★【1.0.135】v6 那两行按表取值，不再在这里重复 <c>ipv6Arm</c> 判断：
+        ///   表说这一档有这一格就写、说没有就不写（<see cref="RowAction.Never"/>）。
+        ///   其余几行（<c>enable</c> / <c>default-nameserver</c> / <c>nameserver</c> /
+        ///   <c>fallback</c>）是"这份配置能用"的形状，<b>不是权威格</b> —— 表不管它们，
+        ///   订阅作者想改就在 <c>dns-config.txt</c> 里写，覆盖那一路会叠。
         /// </summary>
-        private static void EnsureTopLevelIpv6(List<string> lines, bool wantV6)
+        private static void AppendMinimalDnsBlock(List<string> lines, AuthorityPlan plan)
         {
-            string want = wantV6 ? "true" : "false";
-            int at = FindTopLevelKey(lines, "ipv6");
-            if (at >= 0)
+            // 插到文件末尾。注意前面必须已有换行收尾。
+            if (lines.Count > 0 && lines[^1].Trim().Length > 0)
+                lines.Add("");
+            lines.Add("dns:");
+            lines.Add("    enable: true");
+            AuthorityRow? dnsIpv6 = plan.Find(ConfigSection.Dns, "ipv6");
+            if (dnsIpv6 != null && dnsIpv6.Action != RowAction.Never)
+                lines.Add("    ipv6: " + dnsIpv6.Value);
+            lines.Add("    default-nameserver: [223.5.5.5, 119.29.29.29]");
+            lines.Add("    enhanced-mode: " + Value(plan, ConfigSection.Dns, "enhanced-mode", "fake-ip"));
+            lines.Add("    fake-ip-range: " + Value(plan, ConfigSection.Dns, "fake-ip-range", FakeIpRange));
+            AuthorityRow? range6 = plan.Find(ConfigSection.Dns, "fake-ip-range6");
+            if (range6 != null && range6.Action != RowAction.Never)
+                lines.Add("    fake-ip-range6: " + range6.Value);
+            lines.Add("    fake-ip-filter: " + Value(plan, ConfigSection.Dns, "fake-ip-filter", FakeIpFilter));
+            lines.Add("    nameserver: ['https://doh.pub/dns-query', 'https://dns.alidns.com/dns-query']");
+            lines.Add("    fallback: ['https://223.5.5.5/dns-query', 'https://223.6.6.6/dns-query']");
+        }
+
+        /// <summary>表里那一格的值；表里没有这一格时用调用给的默认（只服务于新建块模板）。</summary>
+        private static string Value(AuthorityPlan plan, ConfigSection section, string key, string fallback)
+        {
+            AuthorityRow? row = plan.Find(section, key);
+            return row is { Action: not RowAction.Never } ? row.Value : fallback;
+        }
+
+        /// <summary>把某一段的行取成数组（写手要反复遍历，且 <c>Of</c> 是惰性枚举）。</summary>
+        private static IReadOnlyList<AuthorityRow> Rows(AuthorityPlan plan, ConfigSection section)
+        {
+            var list = new List<AuthorityRow>();
+            foreach (AuthorityRow row in plan.Of(section))
             {
-                if (ValueOf(lines[at]).Length > 0)
-                    lines[at] = "ipv6: " + want;
-                return;
+                list.Add(row);
+            }
+            return list;
+        }
+
+        /// <summary>
+        /// ★【1.0.135 · 块写法写手】按表把一行落到某个块里。
+        ///
+        /// 【形状规则（这部分不在表里，是"怎么落"而不是"落什么"）】
+        ///   · 键存在且<b>值非空</b> ⇒ 允许整行替换（保留原缩进，同 <see cref="KeyLine"/>）；
+        ///   · 键存在但<b>值为空</b> = 块序列/块映射的父键 ⇒ 不许整行替换，那会把它下面的
+        ///     <c>- xxx</c> 变成孤儿行（run 25：<c>yaml: line 576: did not find expected key</c>
+        ///     ⇒ 内核起不来、隧道照装 ⇒ 整机黑洞）。唯一有第二种合法形状的
+        ///     <c>dns-hijack</c>（<see cref="AuthorityRow.SequenceOk"/>）走
+        ///     <see cref="BackfillSequenceItem"/> 往条目末尾<b>补一行</b>；
+        ///   · 缺键 ⇒ 按 <see cref="AuthorityRow.Anchor"/> 插：块首 / 某个键之后 / 块尾。
+        ///     锚点那一行读不开（值是空的父键）或根本不在 ⇒ 退回块尾，绝不插在它后面。
+        ///
+        /// 【<c>enhanced-mode</c> 那一格被拒 ⇒ 档位键连带不动】它的同缩进补插锚点全在它身上，
+        ///   插下去会把它的子键挂到新键上（bool 收到映射 ⇒ 又是一次改坏 YAML）；
+        ///   而<b>用户</b>那些行落点是块尾，不受影响 —— 与 1.0.134 之前
+        ///   "<c>EnsureDnsBlock</c> 早退、<c>ApplyDnsOverrides</c> 照跑"的产物逐字相同。
+        ///
+        /// 【<paramref name="writes"/> 可为 null】<c>dns-config.txt</c> 的白名单全是 dns 键
+        ///   ⇒ tun 那一段没有"用户覆盖有没有落地"要回答（<see cref="DescribeOverrides"/> 只读
+        ///   dns 的记账），tun 侧的出声走返回值。
+        /// </summary>
+        private static string ApplyRowsToBlock(List<string> lines, string blockKey, int start,
+                                               IReadOnlyList<AuthorityRow> rows, List<RowWrite>? writes)
+        {
+            var replaced = new List<string>();
+            var inserted = new List<string>();
+            var refused = new List<string>();
+            bool anchorBroken = false;
+            int lastWritten = -1;
+
+            foreach (AuthorityRow row in rows)
+            {
+                if (row.Action == RowAction.Never)
+                    continue;       // 这一档不该有这一格；用户要是写了，Discarded 那一路会喊
+                if (anchorBroken && !row.FromUser)
+                {
+                    writes?.Add(new RowWrite(row.Section, row.Key, false, RowWrite.Stopped,
+                                             "上游键未强制，档位键按订阅原文"));
+                    continue;
+                }
+
+                int end = EndOfBlock(lines, start);
+                int at = FindKeyInRange(lines, start + 1, end, row.Key);
+                if (at >= 0)
+                {
+                    string cur = ValueOf(lines[at]);
+                    if (cur.Length == 0)
+                    {
+                        if (row.SequenceOk)
+                        {
+                            // 块序列：只看它自己的条目里有没有生效值要的项，缺了就往条目末尾补一行。
+                            int added = BackfillSequenceItem(lines, at, row);
+                            lastWritten = added >= 0 ? added : lastWritten;
+                            if (added >= 0)
+                                inserted.Add($"{row.Key}+=any:53");
+                            writes?.Add(new RowWrite(row.Section, row.Key, row.FromUser,
+                                                     added >= 0 ? RowWrite.Inserted : RowWrite.Satisfied, ""));
+                        }
+                        else
+                        {
+                            refused.Add($"{row.Key}(块写法，未替换)");
+                            writes?.Add(new RowWrite(row.Section, row.Key, row.FromUser,
+                                                     RowWrite.ShapeRefused, "块写法，未替换"));
+                            // enhanced-mode 是整个 dns 段的锚点根：它读不开 ⇒ 依赖它的档位键连带不动。
+                            //   （它的补插锚点全在它身上：插在它后面会把它的更深缩进子键挂到新键上，
+                            //   bool 收到映射 ⇒ 又是一次改坏 YAML。）
+                            if (string.Equals(row.Key, "enhanced-mode", StringComparison.Ordinal))
+                                anchorBroken = true;
+                        }
+                        continue;
+                    }
+                    if (row.Action == RowAction.IfMissing && !row.FromUser)
+                    {
+                        // 缺才补 ⇒ 订阅写了就归订阅（一个字节不动，连格式都不规整）
+                        writes?.Add(new RowWrite(row.Section, row.Key, false, RowWrite.Satisfied, ""));
+                        continue;
+                    }
+                    if (!row.FromUser && RowSatisfied(row, cur))
+                    {
+                        writes?.Add(new RowWrite(row.Section, row.Key, false, RowWrite.Satisfied, ""));
+                        continue;
+                    }
+                    lines[at] = KeyLine(lines[at], row.Key, row.Value);
+                    lastWritten = at;
+                    replaced.Add($"{row.Key}:{Shorten(cur)}→{row.Value}");
+                    writes?.Add(new RowWrite(row.Section, row.Key, row.FromUser, RowWrite.Replaced, ""));
+                    continue;
+                }
+
+                // 缺键
+                if (row.Action == RowAction.PinIfPresent)
+                {
+                    // 例如 tun.enable：mihomo 默认就是 false，补一行等于替订阅作者说话。
+                    writes?.Add(new RowWrite(row.Section, row.Key, false, RowWrite.Satisfied, "缺键不补"));
+                    continue;
+                }
+                (int index, string indent) = ResolveInsertPoint(
+                    lines, start, EndOfBlock(lines, start), row, lastWritten, anchorBroken);
+                lines.Insert(index, indent + row.Key + ": " + row.Value);
+                lastWritten = index;
+                inserted.Add($"{row.Key}={row.Value}");
+                writes?.Add(new RowWrite(row.Section, row.Key, row.FromUser, RowWrite.Inserted, ""));
             }
 
-            // 插到"文件头注释 / 文档分隔符"之后，保持 YAML 可读且不破坏 ---。
-            int insert = 0;
-            while (insert < lines.Count)
+            if (anchorBroken)
+                refused.Insert(0, "enhanced-mode 是块写法（值为空）未强制，档位 dns 键一并按订阅原文");
+
+            var parts = new List<string>();
+            if (replaced.Count > 0)
+                parts.Add("改 " + string.Join("、", replaced));
+            if (inserted.Count > 0)
+                parts.Add("补 " + string.Join("、", inserted));
+            if (refused.Count > 0)
+                parts.Add("未动 " + string.Join("、", refused));
+            if (parts.Count == 0)
+                return "";
+            return blockKey + " 块写法：" + string.Join("；", parts);
+        }
+
+        /// <summary>
+        /// 缺键时的插入点。<paramref name="anchorBroken"/> ⇒ 用户的行退回块尾（锚点那一格没落成，
+        /// 不能插在它后面）；锚点键不存在、或存在但值是空的父键 ⇒ 也退回块尾。
+        /// 块尾用 <see cref="ChildIndent"/>，与 1.0.40 起覆盖那一路的落点一致。
+        /// </summary>
+        private static (int Index, string Indent) ResolveInsertPoint(
+            List<string> lines, int start, int end, AuthorityRow row, int lastWritten, bool anchorBroken)
+        {
+            string tailIndent = new string(' ', ChildIndent(lines, start, end));
+            if (anchorBroken || row.Anchor.Length == 0 ||
+                string.Equals(row.Anchor, AuthorityRow.AnchorTail, StringComparison.Ordinal))
             {
-                string t = lines[insert].Trim();
-                if (t.Length == 0 || t.StartsWith("#") || t == "---" || t == "...")
-                    insert++;
-                else
+                if (!anchorBroken && row.Anchor.Length == 0)
+                    return (start + 1, tailIndent);       // 作为第一个子键（同 1.0.134 之前的 enhanced-mode）
+                return (end, tailIndent);
+            }
+            int at = FindKeyInRange(lines, start + 1, end, row.Anchor);
+            if (at >= 0 && ValueOf(lines[at]).Length > 0)
+                return (at + 1, LeadingSpaces(lines[at]));
+            // 锚点那一格不存在（或值为空读不开）⇒ 跟着<b>上一条真正落成的键</b>走，
+            //   与 1.0.134 之前"enhanced → range → filter"那条链的顺序语义一致；
+            //   再兜不住就块尾。★ 只在块内才敢用 lastWritten（插到 end 之后就是隔壁段了）。
+            if (lastWritten >= start + 1 && lastWritten < end && ValueOf(lines[lastWritten]).Length > 0)
+                return (lastWritten + 1, LeadingSpaces(lines[lastWritten]));
+            return (end, tailIndent);
+        }
+
+        /// <summary>
+        /// 块序列（<c>dns-hijack:</c> 换行跟 <c>- any:53</c>）里补上生效值要的那一项。
+        /// ★ 只在<strong>条目末尾插一行</strong>，绝不整行替换父键 —— 那就是 run 25 的孤儿行。
+        /// 返回插入所在行号；已含该项（或结构读不开）返回 -1，调用方按"已满足"处理。
+        /// </summary>
+        private static int BackfillSequenceItem(List<string> lines, int at, AuthorityRow row)
+        {
+            string want = SequenceWanted(row.Value);     // <c>[any:53]</c> ⇒ <c>any:53</c>
+            int last = at;
+            for (int i = at + 1; i < lines.Count; i++)
+            {
+                string t = lines[i].Trim();
+                if (t.Length == 0)
+                    continue;
+                if (!t.StartsWith("-"))
                     break;
+                last = i;
+                if (t.Contains(want, StringComparison.Ordinal) ||
+                    (want == "any:53" && t.Contains("0.0.0.0:53", StringComparison.Ordinal)))
+                    return -1;                           // 已有 ⇒ 一个字节不动
             }
-            lines.Insert(insert, "ipv6: " + want);
+            string itemIndent = last > at
+                ? LeadingSpaces(lines[last])
+                : LeadingSpaces(lines[at]) + "  ";
+            lines.Insert(last + 1, itemIndent + "- " + want);
+            return last + 1;
+        }
+
+        /// <summary>生效值 <c>[any:53]</c> / <c>'any:53'</c> 里那个真正要比对的条目文本。</summary>
+        private static string SequenceWanted(string value)
+        {
+            string s = value.Trim();
+            if (s.StartsWith("["))
+                s = s.TrimStart('[').TrimEnd(']');
+            return YamlFlowScan.Unquote(s.Trim());
+        }
+
+        /// <summary>这一格的现值算不算"已经满足"（满足 ⇒ 连格式都不规整，一个字节不动）。</summary>
+        private static bool RowSatisfied(AuthorityRow row, string currentValue) =>
+            row.AcceptExisting != null
+                ? row.AcceptExisting(currentValue)
+                : string.Equals(currentValue, row.Value, StringComparison.Ordinal);
+
+        /// <summary>
+        /// ★【1.0.134 · 行内 dns 按档改写 → 1.0.135 行表驱动】<c>dns: {…}</c> 这一支。
+        /// 行表与块写法<b>完全同一批行</b>（含折好用户覆盖的那些），
+        /// 所以 1.0.134 留下的"行内订阅拿不到 dns-config.txt 的覆盖"这一格关掉了。
+        ///
+        /// 【不敢动就出声、而且全有或全无】<see cref="TryPatchInline"/> 判整行解析不开时
+        ///   一条不改（含用户覆盖），并把用户那几格逐行记成"形状不允许"⇒
+        ///   <see cref="DescribeOverrides"/> 那边同时看得见"档位键没改"与"N 项覆盖没落"。
+        /// </summary>
+        private static string EnsureInlineDnsLine(List<string> lines, int start,
+                                                  IReadOnlyList<AuthorityRow> rows, List<RowWrite> writes)
+        {
+            if (!TryPatchInline(lines[start], rows, writes, out string patched,
+                                out string replaced, out string inserted, out string why))
+                return $"dns 行内写法一条未改（{why}）——fake-ip、档位 dns 键与用户覆盖都按订阅原文";
+
+            lines[start] = patched;
+            if (replaced.Length == 0 && inserted.Length == 0)
+                return "dns 行内写法：档位键已满足，未改";
+            var parts = new List<string>();
+            if (replaced.Length > 0)
+                parts.Add("改 " + replaced);
+            if (inserted.Length > 0)
+                parts.Add("补 " + inserted);
+            return "dns 行内写法：" + string.Join("；", parts);
         }
 
         /// <summary>
-        /// <c>tun:</c> 块：<c>enable</c> 强制 false（executor 见 true 会建 wintun 设备，
-        /// UWP 沙箱内必失败，见 <see cref="ClashVpnPlugin"/> 步 7 的注释），
-        /// 并确保 <c>dns-hijack</c> 含 <c>any:53</c> —— fake-ip 靠的就是这个劫持器。
-        /// 完全没有 tun 块时补一个。
+        /// 顶层 <c>ipv6:</c> 那一格。★【1.0.135】"要不要写、写什么"从表里取，
+        /// 本方法只管形状（已有键且值非空才整行替换；值为空的父键不动、但出声）。
+        /// ★【1.0.39 · G7】这一格必须在 dns/tun <b>之前</b>落 —— mihomo 的
+        ///   <c>parseIPV6</c>（<c>config.go:716/:1679-1682</c>）在关掉它时会把
+        ///   <c>tun.inet6-address</c> 与 <c>dns.fake-ip-range6</c> 整个清空。
+        /// ★ 档 0 表里是 <see cref="RowAction.Never"/> ⇒ 一个字节都不碰
+        ///   （那是"与 1.0.69 逐字一致"的凭据，也是 1.0.129 对照 Verge 后确认的上游默认形态）。
         /// </summary>
-        private static void EnsureTunBlock(List<string> lines, int ipv6Arm, string ipv6FakeRange)
+        private static string ApplyTopRows(List<string> lines, AuthorityPlan plan)
         {
-            // ★【1.0.39 · G7】档 2 要内核 v6 栈地址。取 fake 池的网络号 +1（/126），
-            //   与 mihomo 默认的 fdfe:dcba:9876::1/126 同形态；池子从 ::4 开始分配，
-            //   ::2 是 DNS 劫持地址，因此 ::1/126 与假地址不冲突（fakeip/pool.go）。
-            string inet6 = ipv6Arm >= 2 ? Inet6FromPool(ipv6FakeRange) : "";
+            foreach (AuthorityRow row in plan.Of(ConfigSection.Top))
+            {
+                if (row.Action == RowAction.Never)
+                    continue;
+                int at = FindTopLevelKey(lines, row.Key);
+                if (at >= 0)
+                {
+                    string cur = ValueOf(lines[at]);
+                    if (cur.Length == 0)
+                        return $"顶层 {row.Key} 是块写法（值为空）未强制，档位按订阅原文";
+                    if (RowSatisfied(row, cur))
+                        continue;
+                    lines[at] = row.Key + ": " + row.Value;
+                    return $"顶层 {row.Key}:{Shorten(cur)}→{row.Value}";
+                }
 
+                // 插到"文件头注释 / 文档分隔符"之后，保持 YAML 可读且不破坏 ---。
+                int insert = 0;
+                while (insert < lines.Count)
+                {
+                    string t = lines[insert].Trim();
+                    if (t.Length == 0 || t.StartsWith("#") || t == "---" || t == "...")
+                        insert++;
+                    else
+                        break;
+                }
+                lines.Insert(insert, row.Key + ": " + row.Value);
+                return $"顶层补 {row.Key}={row.Value}";
+            }
+            return "";
+        }
+
+        /// <summary>
+        /// <c>tun:</c> 段的写手。★【1.0.135 · 行表驱动】与 <see cref="EnsureDnsBlock"/> 同一张表：
+        ///   <c>enable</c> 强制 false（executor 见 true 会建 wintun 设备，UWP 沙箱内必失败，
+        ///   见 <see cref="ClashVpnPlugin"/> 步 7 的注释）、<c>dns-hijack</c> 必须含 <c>any:53</c>
+        ///   （fake-ip 靠的就是这个劫持器）、档 2 补 <c>inet6-address</c>。
+        ///   本方法不再出现 <c>ipv6Arm</c>／<c>Inet6FromPool</c> —— "这一档有没有这一格"与
+        ///   "池 → 内核地址"的推导在 <see cref="AuthorityPlan.Capture"/> 里各只有一次。
+        ///
+        /// 【两条形状分支的老代码留着，各有各的理由】
+        ///   · 完全没有 <c>tun:</c> ⇒ 补一个种子块（★【1.0.136】里面的 <c>mtu:</c> 一行
+        ///     引用 <see cref="VpnPluginConfig.DefaultMtu"/>，不再是第二份字面量）；
+        ///   · <c>tun: {…}</c> 整行解析不开（跨行流式最常见）⇒ 退回旧的两处正则。这里
+        ///     <b>不能</b>什么都不做：enable 若写在本行，漏改就是内核去建 wintun、失败后隧道照装。
+        ///     代价换成一句出声。
+        ///
+        /// 【★ 一处有意的行为变化】行内写法里 <c>enable</c> <b>缺键时不再补</b>：
+        ///   表里这一格是 <see cref="RowAction.PinIfPresent"/>（mihomo 的 <c>RawTun.Enable</c> 默认
+        ///   就是 false，补一行等于替订阅作者说话），块写法一直这么办，1.0.134 的行内那支却
+        ///   用 <c>Align</c> 补了 —— 同一个决定两种写法，本批按表归一。
+        ///   行为等价（不写 = 默认 false），差异只在"订阅作者的话里多了一行我们写的"。
+        /// </summary>
+        private static string EnsureTunBlock(List<string> lines, AuthorityPlan plan)
+        {
+            IReadOnlyList<AuthorityRow> rows = Rows(plan, ConfigSection.Tun);
             int start = FindTopLevelKey(lines, "tun");
             if (start >= 0 && IsInlineBlock(lines, start))
             {
-                // 行内流式写法（tun: {enable: true, ...}）：只做行内替换，
-                // 不整块重写 —— enable=true 在这里是"必须改"（wintun 在沙箱里建不出来），
-                // 而整行重写会把用户写的其余字段一起丢掉。
+                if (TryPatchInline(lines[start], rows, null, out string patched,
+                                   out string replaced, out string inserted, out string why))
+                {
+                    lines[start] = patched;
+                    if (replaced.Length == 0 && inserted.Length == 0)
+                        return "tun 行内写法：enable/dns-hijack 已满足，未改";
+                    var parts = new List<string>();
+                    if (replaced.Length > 0)
+                        parts.Add("改 " + replaced);
+                    if (inserted.Length > 0)
+                        parts.Add("补 " + inserted);
+                    return "tun 行内写法：" + string.Join("；", parts);
+                }
+
+                // 整行解析不开 ⇒ 退回 1.0.134 之前的两处正则（见上面"两条形状分支"）。
                 lines[start] = InlineRegex().Replace(lines[start], "enable: false");
                 if (!lines[start].Contains("any:53") && !lines[start].Contains("0.0.0.0:53"))
                     lines[start] = HijackRegex().Replace(lines[start], "dns-hijack: [any:53]");
-
-                if (ipv6Arm >= 2 && !lines[start].Contains("inet6-address"))
-                {
-                    int close = lines[start].LastIndexOf('}');
-                    if (close > 0)
-                    {
-                        string head = lines[start].Substring(0, close).TrimEnd().TrimEnd(',');
-                        string tail = lines[start].Substring(close);
-                        // `tun: {}` 这种空映射不能加逗号，否则变成 `{, ...}`。
-                        string sep = head.EndsWith("{", StringComparison.Ordinal) ? "" : ",";
-                        lines[start] = head + sep + $" inet6-address: [{inet6}] " + tail;
-                    }
-                }
-                return;
+                return $"tun 行内写法只按旧正则改 enable/dns-hijack（{why}）";
             }
             if (start < 0)
             {
                 if (lines.Count > 0 && lines[^1].Trim().Length > 0)
                     lines.Add("");
                 lines.Add("tun:");
-                lines.Add("    enable: false");
+                lines.Add("    enable: " + Value(plan, ConfigSection.Tun, "enable", "false"));
                 lines.Add("    stack: gvisor");
-                lines.Add("    dns-hijack: [any:53]");
-                if (ipv6Arm >= 2)
-                    lines.Add($"    inet6-address: [{inet6}]");
-                lines.Add("    mtu: 1400");
-                return;
+                lines.Add("    dns-hijack: " + Value(plan, ConfigSection.Tun, "dns-hijack", "[any:53]"));
+                AuthorityRow? inet6 = plan.Find(ConfigSection.Tun, "inet6-address");
+                if (inet6 != null && inet6.Action != RowAction.Never)
+                    lines.Add("    inet6-address: " + inet6.Value);
+                // ★【1.0.136 · 不再是字面量】这一格引用 VpnPluginConfig.DefaultMtu（1400 在 C# 侧
+                //   因此只剩 VpnPluginConfig 一处）。
+                //   【为什么不把它做成权威表的一格】生效的 MTU 不在 YAML 里，在
+                //   <c>clash_bridge_start(cfg, mtu, …)</c> 的入参里（Go 侧 <c>core.go:164</c>
+                //   只在 <c>mtu == 0</c> 时才回头看 <c>tun.mtu</c>，而 C# 传的是
+                //   <c>_config.Mtu</c>，恒非 0）⇒ 这一格只是"让落盘的配置文本与接口实际值说同一件事"。
+                //   进了权威表就会变成"改写订阅已有的 tun 块时顺手补一行 mtu"，
+                //   而那一格从来没被要求过（Docs/75 §四）。
+                //   【残余边界（明说没修）】profile 的 mtu 若被改成非缺省值（今天没有这个把手），
+                //   这一行仍写缺省值，与实际接口 MTU 不同源 —— 桥侧以入参为准，所以不影响数据面。
+                lines.Add("    mtu: " + VpnPluginConfig.DefaultMtu.ToString(
+                    System.Globalization.CultureInfo.InvariantCulture));
+                return "";
             }
 
-            int end = EndOfBlock(lines, start);
-
-            int enable = FindKeyInRange(lines, start + 1, end, "enable");
-            if (enable >= 0 && ValueOf(lines[enable]).Length > 0)
-                lines[enable] = KeyLine(lines[enable], "enable", "false");
-
-            int hijack = FindKeyInRange(lines, start + 1, end, "dns-hijack");
-            if (hijack < 0)
-            {
-                string indent = enable >= 0 ? LeadingSpaces(lines[enable]) : "    ";
-                lines.Insert(start + 1, indent + "dns-hijack: [any:53]");
-                // 不 return：档 2 还要补 inet6-address。插在 dns-hijack 之后即可。
-                end++;
-                if (ipv6Arm >= 2 && FindKeyInRange(lines, start + 1, end, "inet6-address") < 0)
-                    lines.Insert(start + 2, indent + $"inet6-address: [{inet6}]");
-                return;
-            }
-
-            // ★ run 25 咬人的地方：dns-hijack 有两种合法写法，
-            //   <c>dns-hijack: [any:53]</c>（行内流式）与
-            //   <c>dns-hijack:</c> 换行后跟 <c>- any:53</c>（块序列）。
-            //   把后者整行改写成前者，会把它下面那些 <c>- xxx</c> 变成孤儿行 ⇒
-            //   mihomo <c>parse mihomo config: yaml: line 576: did not find expected key</c> ⇒
-            //   内核没起来，但隧道照装 ⇒ 快照 Encapsulated=883 / Injected=0 的整机黑洞。
-            //   所以：行内值才允许整行替换；块序列只能往下看条目、缺了就在条目末尾<b>补一行</b>。
-            string value = ValueOf(lines[hijack]);
-            if (value.Length > 0)
-            {
-                if (!value.Contains("any:53") && !value.Contains("0.0.0.0:53"))
-                    lines[hijack] = KeyLine(lines[hijack], "dns-hijack", "[any:53]");
-            }
-            else
-            {
-                int last = hijack;
-                bool hasAny = false;
-                for (int i = hijack + 1; i < lines.Count; i++)
-                {
-                    string t = lines[i].Trim();
-                    if (t.Length == 0)
-                        continue;
-                    if (!t.StartsWith("-"))
-                        break;
-                    last = i;
-                    if (t.Contains("any:53") || t.Contains("0.0.0.0:53"))
-                        hasAny = true;
-                }
-                if (!hasAny)
-                {
-                    string itemIndent = last > hijack
-                        ? LeadingSpaces(lines[last])
-                        : LeadingSpaces(lines[hijack]) + "  ";
-                    lines.Insert(last + 1, itemIndent + "- any:53");
-                    end++;
-                }
-            }
-
-            if (ipv6Arm >= 2 && FindKeyInRange(lines, start + 1, end, "inet6-address") < 0)
-            {
-                int anchor = enable >= 0 ? enable : hijack;
-                string indent = LeadingSpaces(lines[anchor]);
-                lines.Insert(anchor + 1, indent + $"inet6-address: [{inet6}]");
-            }
+            // 块写法：与 dns 段同一个落地器（enable 的"值为空 = 块父键"那一格在这里也只是不动、
+            //   不再静默 —— 1.0.134 留下的"唯一没出声的代价格"就是它）。
+            return ApplyRowsToBlock(lines, "tun", start, rows, null);
         }
 
         /// <summary>
-        /// ★【1.0.40 · DNS 可配】把 <see cref="DnsConfig"/> 的白名单项叠进 <c>dns:</c> 块。
+        /// ★【1.0.135 · 写手的记账单位】权威表的一格落到配置里<b>的结果</b>。
         ///
-        /// 【为什么一条一条就地改，不整块重写】订阅的 dns 块里有大量本功能不认识的键
-        ///   （geodata、fallback-filter、cache-algorithm…），整块重写等于把它们丢掉；
-        ///   而"丢掉一个 mihomo 需要的键"与 run 25 的孤儿行同属"改坏 YAML"一类，
-        ///   代价是内核起不来、隧道照装。这里只碰白名单里的键。
+        /// 【为什么需要它】"用户写在 <c>dns-config.txt</c> 的那几行到底有没有落地"这件事，
+        ///   1.0.40 起是<b>覆盖那一路自己数</b>的（它自己写 YAML、自己计数、自己拼话术）。
+        ///   现在写的人换成了块写手 / 行内写手（它们按整张表走，分不清哪一行是用户来的），
+        ///   数的人必须换成读记账的 <see cref="DescribeOverrides"/> —— 否则"谁的话赢了"
+        ///   这件事又要靠两边约定俗成，而那正是本批在收的债。
         ///
-        /// 【三条防护】
-        ///   · <c>dns:</c> 是行内流式写法（<c>dns: {…}</c>）⇒ <b>整份跳过</b>，一条不改；
-        ///   · 要改的键存在但其值是<b>空</b>（块序列/块映射的父键，如
-        ///     <c>nameserver:</c> 换行跟 <c>- …</c>）⇒ 跳过该键，绝不留孤儿行；
-        ///   · <c>ipv6</c> 与 <c>fake-ip-range6</c> 的归属由 G7 档位决定：
-        ///     档 ≥1 时 dns.ipv6 是泄漏封堵的一部分，档 &lt;2 时 fake-ip-range6 是死配置
-        ///     —— 这两种情况跳过并写进 <paramref name="note"/>，让快照里看得见。
-        ///
-        /// 【覆盖语义】列表类键是<b>整条替换</b>（不是追加）；想保留订阅默认就把原值一起抄进来。
+        /// 【一条纪律】写手对<b>每一行</b>留一条记录（含档位键），只有
+        ///   <see cref="DescribeOverrides"/> 消费 <see cref="FromUser"/> 那几条；
+        ///   形状类拒绝（<see cref="ShapeRefused"/>/<see cref="Stopped"/>）同时是
+        ///   "这一格没落成"的唯一事实来源，措辞由这里拼，不由写手拼第二份。
         /// </summary>
-        private static void ApplyDnsOverrides(List<string> lines, DnsConfig? dns,
-                                              int ipv6Arm, string ipv6FakeRange, out string note)
+        private readonly struct RowWrite
         {
-            if (dns == null)
+            /// <summary>现值已满足／这一档不该写／缺键不补 ⇒ 一个字节没动。</summary>
+            internal const int Satisfied = 0;
+
+            /// <summary>整行替换。</summary>
+            internal const int Replaced = 1;
+
+            /// <summary>补写（块尾插行、块序列补条目、行内补键）。</summary>
+            internal const int Inserted = 2;
+
+            /// <summary>形状不允许：值为空的块父键、整行解析不开、压根没有 dns 块。</summary>
+            internal const int ShapeRefused = 3;
+
+            /// <summary>上游那一格没落成 ⇒ 这一格连带按订阅原文（锚点挂在它身上）。</summary>
+            internal const int Stopped = 4;
+
+            internal RowWrite(ConfigSection section, string key, bool fromUser, int kind, string reason)
             {
-                note = "总闸关闭（dnsConfig=0）";
-                return;
-            }
-            if (dns.IsEmpty)
-            {
-                note = dns.Rejected.Count > 0
-                    ? $"0 项有效（{dns.Rejected.Count} 行被拒，见 channel=dns 日志）"
-                    : "无覆盖";
-                return;
+                Section = section;
+                Key = key;
+                FromUser = fromUser;
+                Kind = kind;
+                Reason = reason;
             }
 
-            int start = FindTopLevelKey(lines, "dns");
-            if (start < 0)
-            {
-                note = $"{dns.Entries.Count} 项未应用：配置里没有 dns 块";
-                return;
-            }
-            if (IsInlineBlock(lines, start))
-            {
-                note = $"{dns.Entries.Count} 项未应用：dns 是行内流式写法";
-                return;
-            }
+            internal ConfigSection Section { get; }
+            internal string Key { get; }
+
+            /// <summary>这一格是用户在 <c>dns-config.txt</c> 写的，还是档位派生的。</summary>
+            internal bool FromUser { get; }
+
+            /// <summary>上面那五个常量之一。</summary>
+            internal int Kind { get; }
+
+            /// <summary>没落地时的理由（进"跳过 …"那一串；落地时为空串）。</summary>
+            internal string Reason { get; }
+        }
+
+        /// <summary>
+        /// ★【1.0.135 · 出声】把"用户那几行覆盖的结局"拼成快照里 <c>DNS覆盖=</c> 那一句。
+        /// 措辞骨架沿用 1.0.40 的 <c>ApplyDnsOverrides</c>（<c>应用 N 项（跳过 …）</c> /
+        /// <c>N 项均未应用：…</c> / <c>内核 dns 块未动（只有 NRPT 覆盖 N 项）</c> /
+        /// <c>总闸关闭（dnsConfig=0）</c> / <c>无覆盖</c>），换掉的是<b>数的人</b>：
+        ///   · 应用的条数 = <paramref name="dnsWrites"/> 里 <see cref="RowWrite.FromUser"/>
+        ///     且真落了地的那些（块写手与行内写手各记各的，不再自己数）；
+        ///   · "跳过"的两类来源在这里合流 —— 形状拒绝（写手说的）与<b>被权威表丢掉的</b>
+        ///     （<see cref="AuthorityPlan.Discarded"/>，对照 Verge 的 <c>overridden</c>）。
+        ///     以前只有前者，后者是硬编码在两处的 <c>if (key=="ipv6" &amp;&amp; arm&gt;=1)</c>；
+        ///   · ★ 同值不再算丢弃（<c>DiscardList</c> 的判据），所以"跳过 ipv6"现在意味着
+        ///     "配置里写的确实不是你要的那个值"。
+        /// </summary>
+        private static string DescribeOverrides(DnsConfig? dns, AuthorityPlan plan,
+                                                IReadOnlyList<RowWrite> dnsWrites)
+        {
+            if (dns == null)
+                return "总闸关闭（dnsConfig=0）";
+            if (dns.IsEmpty)
+                return dns.Rejected.Count > 0
+                    ? $"0 项有效（{dns.Rejected.Count} 行被拒，见 channel=dns 日志）"
+                    : "无覆盖";
 
             int applied = 0;
             int nrptOnly = 0;
             var skipped = new List<string>();
 
+            foreach (RowWrite w in dnsWrites)
+            {
+                if (!w.FromUser)
+                    continue;                       // 档位派生的那些由块/行内写手自己出声
+                if (w.Kind == RowWrite.Replaced || w.Kind == RowWrite.Inserted)
+                {
+                    applied++;
+                    continue;
+                }
+                skipped.Add($"{w.Key}({w.Reason})");
+            }
+            foreach (DiscardedOverride d in plan.Discarded)
+                skipped.Add($"{d.Key}({d.Reason})");
             foreach (DnsEntry e in dns.Entries)
             {
-                string key = e.Key;
-                if (key == "nrpt-dns")
-                {
-                    nrptOnly++;     // 只给 NRPT，不进 YAML
-                    continue;
-                }
-
-                if (key == "ipv6" && ipv6Arm >= 1)
-                {
-                    // 档 1/2 的 AAAA 开关是数据面安全属性，不接受覆盖。
-                    skipped.Add("ipv6(由 settings 档位决定)");
-                    continue;
-                }
-                if (key == "fake-ip-range6" && ipv6Arm < 2)
-                {
-                    skipped.Add("fake-ip-range6(需 ipv6=2)");
-                    continue;
-                }
-
-                string value;
-                if (key == "fake-ip-range6")
-                    value = ipv6FakeRange;          // 已由调用方归一（ULA + 网络号/前缀长）
-                else if (key == "enhanced-mode")
-                    value = "fake-ip";
-                else if (key == "ipv6" || key == "prefer-h3")
-                    value = dns.GetBoolAsYaml(key);
-                else if (DnsConfig.IsListKey(key))
-                    value = DnsConfig.ToInlineList(e.Value);
-                else
-                    value = e.Value;
-
-                // 每次都重新定位：上一条可能已经插过行，行号不能复用。
-                int s = FindTopLevelKey(lines, "dns");
-                if (s < 0)
-                {
-                    skipped.Add($"{key}(dns 块消失)");
-                    continue;
-                }
-                int end = EndOfBlock(lines, s);
-                int at = FindKeyInRange(lines, s + 1, end, key);
-                if (at >= 0 && ValueOf(lines[at]).Length == 0)
-                {
-                    skipped.Add($"{key}(块写法，未替换)");
-                    continue;
-                }
-
-                if (at >= 0)
-                {
-                    lines[at] = KeyLine(lines[at], key, value);
-                }
-                else
-                {
-                    int indent = ChildIndent(lines, s, end);
-                    lines.Insert(end, new string(' ', indent) + key + ": " + value);
-                }
-                applied++;
+                if (e.Key == "nrpt-dns")
+                    nrptOnly++;                     // 只给 NRPT，不进 YAML
             }
 
             string nrptPart = nrptOnly > 0 ? $"，nrpt-dns→NRPT×{nrptOnly}" : "";
-            if (applied == 0 && skipped.Count == 0 && nrptOnly > 0)
+            string rejectedPart = dns.Rejected.Count > 0 ? $"，另拒 {dns.Rejected.Count} 行" : "";
+            if (applied == 0 && skipped.Count == 0)
             {
-                note = $"内核 dns 块未动（只有 NRPT 覆盖 {nrptOnly} 项）" +
-                       (dns.Rejected.Count > 0 ? $"，另拒 {dns.Rejected.Count} 行" : "");
-                return;
+                // 只有 NRPT 覆盖 ⇒ 内核那份一个字都不该动（1.0.40 起就是这一句）。
+                if (nrptOnly > 0)
+                    return $"内核 dns 块未动（只有 NRPT 覆盖 {nrptOnly} 项）" + rejectedPart;
+                // ★ 一条没落、一条也没被丢 ⇒ 用户写的值与生效值<b>本来就是同一个值</b>
+                //   （<c>DiscardList</c> 的"同值不算丢弃"）。旧写法在这种场合说"均未应用"，
+                //   读的人会以为覆盖没生效 —— 而配置里就是他写的那一句。
+                return $"全部 {dns.Entries.Count} 项与生效值一致（无需改动）" +
+                       nrptPart + rejectedPart;
             }
-            note = applied == 0
+            return applied == 0
                 ? $"{dns.Entries.Count} 项均未应用" +
-                  (skipped.Count > 0 ? $"：{string.Join("、", skipped)}" : "") + nrptPart
+                  (skipped.Count > 0 ? $"：{string.Join("、", skipped)}" : "") + nrptPart + rejectedPart
                 : $"应用 {applied} 项" +
                   (skipped.Count > 0 ? $"（跳过 {string.Join("、", skipped)}）" : "") +
-                  nrptPart +
-                  (dns.Rejected.Count > 0 ? $"，另拒 {dns.Rejected.Count} 行" : "");
+                  nrptPart + rejectedPart;
+        }
+
+        /// <summary>
+        /// 行内整行不敢动 ⇒ 把<b>用户</b>那几格逐条记成形状拒绝（档位键的"没改"已经在
+        /// <see cref="EnsureInlineDnsLine"/> 的返回值里说了，这里只管覆盖那一路要数的）。
+        /// </summary>
+        private static void AddInlineRefusal(List<RowWrite> writes, IReadOnlyList<AuthorityRow> rows,
+                                             string why)
+        {
+            foreach (AuthorityRow row in rows)
+            {
+                if (!row.FromUser)
+                    continue;
+                writes.Add(new RowWrite(row.Section, row.Key, true, RowWrite.ShapeRefused,
+                                        $"行内整行未改（{why}）"));
+            }
+        }
+
+        /// <summary>
+        /// ★【1.0.135 · 权威键表】把 <c>dns-config.txt</c> 里<b>用户原文</b>的那一条值，
+        /// 转成要写进 YAML 的形态。这是 1.0.40 起 <see cref="ApplyDnsOverrides"/> 内部那段
+        /// if/else 的原样搬出 —— 搬出来是为了让它只有<b>一个</b>调用者可以拿到：
+        /// <see cref="AuthorityPlan"/> 折叠用户覆盖时（<c>Fold</c>）与判定"这个覆盖到底有没有
+        /// 被丢掉"时（<c>SameOverrideValue</c>）必须走同一个转换，否则"界面说应用了、
+        /// 配置里却是另一种写法"这类分歧会重新长出来。
+        ///
+        /// 【<c>fake-ip-range6</c> 为什么写生效池而不是用户原文】1.0.129 起的单源纪律：
+        ///   include 路由与 <c>tun.inet6-address</c> 都由生效池推出，DNS 池若用用户原文
+        ///   （可能没归一、可能是 <c>::0/64</c> 那种等价写法）就多出第二个来源。
+        ///   调用方已经把 dns-config 的 <c>fake-ip-range6</c> 折进 <paramref name="ipv6FakeRange"/>，
+        ///   所以这里返回生效池并不丢用户的话 —— 它就是用户那句话的归一形。
+        /// </summary>
+        internal static string FormatOverrideValue(string key, string userValue, string ipv6FakeRange)
+        {
+            if (key == "fake-ip-range6")
+                return ipv6FakeRange;
+            if (key == "enhanced-mode")
+                return "fake-ip";       // 只放行 fake-ip 是 DnsConfig.Validate 的闸门，写不出别的
+            if (key == "ipv6" || key == "prefer-h3")
+                return DnsConfig.ParseBool(userValue, out bool b) ? (b ? "true" : "false") : "";
+            if (DnsConfig.IsListKey(key))
+                return DnsConfig.ToInlineList(userValue);
+            return userValue;
+        }
+
+        /// <summary>
+        /// ★【1.0.135 · 出声的分界线】用户写的这一条与生效值<b>是不是同一个值</b>。
+        /// 一致 ⇒ 没有东西被丢掉 ⇒ <see cref="AuthorityPlan.Discarded"/> 不收它（快照里别
+        /// 喊"跳过了 ipv6"，其实配置里就是他要的值）；不一致 ⇒ 必须喊。
+        /// v6 池按归一形比（<c>fd66:6:6600::0/64</c> 与 <c>fd66:6:6600::/64</c> 是同一个池）。
+        /// </summary>
+        internal static bool SameOverrideValue(
+            string key, string userValue, string effectiveValue, string ipv6FakeRange)
+        {
+            if (key == "fake-ip-range6")
+                return SameV6Pool(userValue, effectiveValue.Length == 0 ? ipv6FakeRange : effectiveValue);
+            string ours = FormatOverrideValue(key, userValue, ipv6FakeRange);
+            return ours.Length > 0 && string.Equals(ours, effectiveValue, StringComparison.Ordinal);
         }
 
         /// <summary>
         /// 由 fake-ip v6 池推出内核栈自己的 v6 地址（网络号 +1，/126）。
         /// 例：<c>fdfe:dcba:9876::/64</c> → <c>fdfe:dcba:9876::1/126</c>。
         /// 池值已经过 <see cref="LocalSettings.TryNormalizeV6Prefix"/> 归一；这里再兜一次底。
+        /// ★【1.0.135】<c>internal</c>：<see cref="ConfigAuthority"/> 的 tun 行要算同一个值，
+        ///   而"池 → 内核地址"这条推导只许有一份。
         /// </summary>
-        private static string Inet6FromPool(string pool)
+        internal static string Inet6FromPool(string pool)
         {
             if (!LocalSettings.TryNormalizeV6Prefix(pool, out string normalized))
                 normalized = LocalSettings.DefaultIpv6FakeRange;
@@ -582,8 +825,12 @@ namespace ClashUWP.Vpn
         /// 订阅里的 <c>fake-ip-range6</c> 是否就是生效池（按归一形比较，避免
         /// <c>fd66:6:6600::0/64</c> 与 <c>fd66:6:6600::/64</c> 被当成不同值）。
         /// 归一失败（非 ULA / 畸形）一律判"不同"—— 那种值不能当路由与内核地址的来源。
+        /// ★【1.0.135】<c>internal</c>：<see cref="ConfigAuthority"/> 的 <c>fake-ip-range6</c>
+        ///   行（<c>AcceptExisting</c> 与 <see cref="SameOverrideValue"/>）要用<b>同一个</b>判据 ——
+        ///   块写法、行内写法和"这条覆盖算不算被丢掉"三处若各写一份归一比较，
+        ///   就会出现"配置里改了、快照说没改"这类分歧。
         /// </summary>
-        private static bool SameV6Pool(string subscriptionValue, string effectivePool) =>
+        internal static bool SameV6Pool(string subscriptionValue, string effectivePool) =>
             LocalSettings.TryNormalizeV6Prefix(subscriptionValue, out string normalized) &&
             string.Equals(normalized, effectivePool, StringComparison.OrdinalIgnoreCase);
 
@@ -982,14 +1229,307 @@ namespace ClashUWP.Vpn
 
         /// <summary>
         /// 这一行是不是"行内流式"写法 —— 即 <c>dns: {a: 1, b: 2}</c> / <c>tun: {enable: true}</c>。
-        /// 这种写法不能按"块内子行"去增删（会把 YAML 改成两义），所以 dns 块遇到它直接放弃改写，
-        /// tun 块只允许两处行内替换（见 <see cref="EnsureTunBlock"/>）。
+        ///
+        /// ★【1.0.134】判据换成"<b>冒号右边去掉尾注释还剩内容</b>"：
+        ///   旧判据直接看冒号右边，于是 <c>dns: # 订阅说明</c> 这种"键行带注释、子键在下面"的
+        ///   块写法被当成行内 ⇒ <see cref="EnsureDnsBlock"/> 整块不改。这不是假想：
+        ///   机场订阅里 <c>dns:</c> 后面跟注释是常见写法，而它掉进的正是下面那条静默分支。
+        ///
+        /// ★【1.0.134】行内写法不再是"整块放弃"：档位关键键交给
+        ///   <see cref="TryPatchInline"/> 定向改（只碰白名单键、只在整行解析得开时才动）。
+        ///   块写法里"值为空的键 = 块序列/块映射的父键"那种孤儿行危险在行内不存在
+        ///   —— 行内每个值都在同一行上，改的只是值文本或往 <c>}</c> 前插一段。
         /// </summary>
-        private static bool IsInlineBlock(List<string> lines, int start)
+        private static bool IsInlineBlock(List<string> lines, int start) =>
+            TopLevelValueOf(lines[start]).Length > 0;
+
+        /// <summary>
+        /// 顶层键行冒号右边的值，去掉<b>行尾注释</b>（顶层、引号外的 <c> #…</c>）后 Trim。
+        /// 与 <see cref="ValueOf"/> 的分工：<c>ValueOf</c> 只管"有没有值"的粗判（块写法路径用，
+        /// 那里多带一段注释只会让判据走"不改"那一侧，安全）；这里给行内判据与行内改写器用，
+        /// 必须把 <c>… } # 注释</c> 摘干净才能找到 <c>}</c>。
+        /// </summary>
+        private static string TopLevelValueOf(string line)
         {
-            string t = lines[start].TrimEnd();
-            int idx = t.IndexOf(':');
-            return idx >= 0 && t.Substring(idx + 1).Trim().Length > 0;
+            int colon = line.IndexOf(':');
+            if (colon < 0)
+                return "";
+            string rest = line.Substring(colon + 1);
+            int cut = YamlFlowScan.IndexCommentOutside(rest);
+            if (cut >= 0)
+                rest = rest.Substring(0, cut);
+            return rest.Trim();
+        }
+
+        /// <summary>行内流式映射里的一段：键（去掉引号）+ 值在<b>原行</b>里的绝对区间。</summary>
+        private readonly struct InlineSegment
+        {
+            internal readonly string Key;
+            internal readonly int ValueStart;
+            internal readonly int ValueEnd;
+
+            internal InlineSegment(string key, int valueStart, int valueEnd)
+            {
+                Key = key;
+                ValueStart = valueStart;
+                ValueEnd = valueEnd;
+            }
+        }
+
+        /// <summary>
+        /// ★【1.0.134 · 行内 dns 按档改写 → 1.0.135 行表驱动】行内流式映射的定向改键器（唯一一份）。
+        ///
+        /// 【为什么必须有这一支】<c>dns: {enhanced-mode: redir-host, …}</c> 是机场订阅的常见写法。
+        ///   1.0.133 及以前这一支是 <c>return ""</c>（整块不改、且不出声），于是这类订阅拿的是
+        ///   <b>另一套数据面</b>：<c>redir-host</c> 下应用连真 IP，而本机三个国内解析器
+        ///   对 www.google.com 给污染答案（Docs/08 §9 的 run 24 实测），域名流量必死；
+        ///   档 1 的 AAAA 封堵、档 2 的 v6 池同源也一起落空，而快照上看不出任何异常。
+        ///
+        /// 【三条安全边界】代价的算法同 run 25（改坏 YAML ⇒ 内核起不来但隧道照装 ⇒ 整机黑洞）：
+        ///   · <b>整行解析得开才动</b>：花括号不在本行闭合（跨行流式）、引号不闭合、
+        ///     某段不是 <c>key: value</c>（流式里 <c>enable:true</c> 无空格是<b>一个标量</b>，不是键值对）
+        ///     ⇒ 一条不改，把理由回给调用方出声；
+        ///   · 只碰<b>表里有的</b>键（= 白名单），其余段<b>逐字保留</b>（含值里的括号与引号）；
+        ///   · 改值只替换"冒号右边那段"，键名、缩进、分隔符、<c>}</c> 后的注释都不动。
+        ///
+        /// 【全有或全无】解析类失败是行级的（每一行都会撞同一个 <paramref name="why"/>）
+        ///   ⇒ 一条不落地退回原文。<paramref name="writes"/> 非 null 时把用户那几格逐条记成拒绝，
+        ///   这样"档位键没改"与"N 项覆盖没落"在快照里同时看得见。
+        ///   表里一个键只有一行（<c>Fold</c> 就地替换、<c>AppendUserOnlyRows</c> 只补表里没有的），
+        ///   所以不存在 1.0.134 那版"pins 里重复的键按后写的赢"这种约定。
+        /// </summary>
+        /// <param name="writes">逐行记账（<c>dns</c> 段传列表，<c>tun</c> 段传 null：白名单全是 dns 键，
+        ///   覆盖那一路没有要数的人）。</param>
+        /// <param name="patched">改写后的整行（失败时是原文）。</param>
+        /// <param name="replaced">改值的键，形如 <c>enhanced-mode:redir-host→fake-ip</c>，顿号分隔。</param>
+        /// <param name="inserted">补写的键，形如 <c>ipv6=true</c>，顿号分隔。</param>
+        /// <param name="why">不敢动的理由（<paramref name="replaced"/>/<paramref name="inserted"/> 为空时看它）。</param>
+        /// <returns>整行解析得开（哪怕一条都没改）= true。</returns>
+        private static bool TryPatchInline(string line, IReadOnlyList<AuthorityRow> rows,
+                                           List<RowWrite>? writes,
+                                           out string patched, out string replaced,
+                                           out string inserted, out string why)
+        {
+            patched = line;
+            replaced = "";
+            inserted = "";
+            why = "";
+            var rep = new List<string>();
+            var ins = new List<string>();
+
+            foreach (AuthorityRow row in rows)
+            {
+                if (row.Action == RowAction.Never)
+                    continue;           // 这一档不该有这一格（表说的，这里不再判一次档位）
+                if (!TryApplyInlineRow(ref patched, row, out int kind, out string note, out why))
+                {
+                    patched = line;   // 一条不落地退回原文
+                    replaced = "";
+                    inserted = "";
+                    if (writes != null)
+                        AddInlineRefusal(writes, rows, why);
+                    return false;
+                }
+                if (kind == RowWrite.Replaced)
+                    rep.Add(note);
+                else if (kind == RowWrite.Inserted)
+                    ins.Add(note);
+                writes?.Add(new RowWrite(row.Section, row.Key, row.FromUser, kind, ""));
+            }
+
+            replaced = string.Join("、", rep);
+            inserted = string.Join("、", ins);
+            return true;
+        }
+
+        /// <summary>
+        /// 往一行上落<b>表里的一格</b>。<paramref name="kind"/> 直接用
+        /// <see cref="RowWrite"/> 的那几个常量：
+        ///   <see cref="RowWrite.Satisfied"/> = 不动（已满足／"缺才补"撞见订阅自己写的值／
+        ///   <see cref="RowAction.PinIfPresent"/> 缺键不补），
+        ///   <see cref="RowWrite.Replaced"/> = 改值，<see cref="RowWrite.Inserted"/> = 补键；
+        /// 返回 false = 整行不敢动（理由在 <paramref name="why"/>）。
+        /// </summary>
+        private static bool TryApplyInlineRow(ref string line, AuthorityRow row, out int kind,
+                                              out string note, out string why)
+        {
+            kind = RowWrite.Satisfied;
+            note = "";
+            why = "";
+
+            if (!TryFindInlineBraces(line, out int open, out int close, out why))
+                return false;
+            if (!TryScanInlineSegments(line, open, close, out List<InlineSegment> segments, out why))
+                return false;
+
+            for (int i = 0; i < segments.Count; i++)
+            {
+                if (!string.Equals(segments[i].Key, row.Key, StringComparison.Ordinal))
+                    continue;                       // YAML 键大小写敏感 ⇒ 逐字比
+                string cur = line.Substring(segments[i].ValueStart,
+                                            segments[i].ValueEnd - segments[i].ValueStart);
+                if (row.Action == RowAction.IfMissing && !row.FromUser)
+                    return true;                    // 键已存在：订阅自己写的值归订阅
+                if (!row.FromUser && RowSatisfied(row, cur))
+                    return true;                    // 已满足，连格式都不必动
+                line = line.Substring(0, segments[i].ValueStart) + row.Value +
+                       line.Substring(segments[i].ValueEnd);
+                kind = RowWrite.Replaced;
+                note = $"{row.Key}:{Shorten(cur)}→{row.Value}";
+                return true;
+            }
+
+            if (row.Action == RowAction.PinIfPresent && !row.FromUser)
+                return true;                        // ★ 缺键不补（块写法同一格也是这么办的）
+
+            // 缺键 ⇒ 补在 } 之前。tun: {} 这种空映射不能带逗号，否则成了 {, …}。
+            string head = line.Substring(0, close);
+            string tail = line.Substring(close);
+            string trimmedHead = head.TrimEnd();
+            string sep = trimmedHead.EndsWith("{", StringComparison.Ordinal) ? "" :
+                         trimmedHead.EndsWith(",", StringComparison.Ordinal) ? " " : ", ";
+            line = head + sep + row.Key + ": " + row.Value + tail;
+            kind = RowWrite.Inserted;
+            note = $"{row.Key}={row.Value}";
+            return true;
+        }
+
+        /// <summary>出声用的截断：值可能是 <c>['a','b','c']</c> 这种长串，别把快照行撑爆。</summary>
+        private static string Shorten(string value)
+        {
+            const int max = 24;
+            if (value.Length <= max)
+                return value;
+            return value.Substring(0, max) + "…";
+        }
+
+        /// <summary>
+        /// 定位一行行内流式映射的 <c>{</c> / <c>}</c>（扫描原语在 <see cref="YamlFlowScan"/>）。
+        /// 失败即"这行不敢动"：跨行流式、括号不配对、<c>}</c> 后还有非注释内容、
+        /// 键名与 <c>{</c> 之间还有别的东西（锚点/别名那种形态认不全）。
+        /// </summary>
+        private static bool TryFindInlineBraces(string line, out int open, out int close, out string why)
+        {
+            open = -1;
+            close = -1;
+            why = "";
+
+            int brace = line.IndexOf('{');
+            if (brace < 0)
+            {
+                why = "冒号右边不是流式映射（没有 {）";
+                return false;
+            }
+            if (!line.Substring(0, brace).TrimEnd().EndsWith(":", StringComparison.Ordinal))
+            {
+                why = "键名与 { 之间还有别的内容";
+                return false;
+            }
+
+            int end = YamlFlowScan.IndexMatchingBrace(line, brace);
+            if (end == -1)
+            {
+                why = "花括号未在本行闭合（跨行流式写法）";
+                return false;
+            }
+            if (end == -2)
+            {
+                why = "括号不配对";
+                return false;
+            }
+            if (end == -3)
+            {
+                why = "引号未在本行闭合";
+                return false;
+            }
+            open = brace;
+            close = end;
+
+            string after = line.Substring(close + 1).Trim();
+            if (after.Length > 0 && !after.StartsWith("#", StringComparison.Ordinal))
+            {
+                why = "} 之后还有内容";
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// 把 <c>(open, close)</c> 之间的顶层逗号切段（<see cref="YamlFlowScan.FlowRanges"/>），
+        /// 每段读成 <c>key: value</c> + 值的绝对区间。
+        /// 任何一段读不成键值对 ⇒ 整行判"不敢动"（宁可一条不改，也不要改坏）。
+        /// </summary>
+        private static bool TryScanInlineSegments(string line, int open, int close,
+                                                  out List<InlineSegment> segments, out string why)
+        {
+            segments = new List<InlineSegment>();
+            why = "";
+
+            List<(int Start, int Stop)> ranges =
+                YamlFlowScan.FlowRanges(line, open + 1, close, out bool malformed);
+            if (malformed)
+            {
+                why = "段内引号或括号不配对";
+                return false;
+            }
+
+            foreach (var (start, stop) in ranges)
+            {
+                if (!TryReadInlineSegment(line, start, stop, out InlineSegment seg, out why))
+                    return false;
+                if (seg.Key.Length > 0)
+                    segments.Add(seg);
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// 读一段。空段（尾随逗号）算"没有键"跳过；引号键与无引号键都支持
+        /// （冒号与引号都由 <see cref="YamlFlowScan"/> 判，这里只加"写侧"那条更严的约束）。
+        /// ★ <c>key:value</c>（冒号后没空格）在流式上下文里是<b>一个标量</b>而不是键值对
+        ///   ⇒ 判"不敢动"，不猜。
+        /// </summary>
+        private static bool TryReadInlineSegment(string line, int from, int to,
+                                                 out InlineSegment segment, out string why)
+        {
+            segment = default;
+            why = "";
+
+            int i = from;
+            while (i < to && char.IsWhiteSpace(line[i]))
+                i++;
+            int end = to;
+            while (end > i && char.IsWhiteSpace(line[end - 1]))
+                end--;
+            if (end == i)
+            {
+                segment = new InlineSegment("", i, i);   // 空段（尾随逗号）：没有键，调用方跳过
+                return true;
+            }
+
+            int colon = YamlFlowScan.IndexTopLevelColon(line, i, end);
+            if (colon < 0)
+            {
+                why = "段里没有冒号（这一行不是流式映射）";
+                return false;
+            }
+            string key = YamlFlowScan.Unquote(line.Substring(i, colon - i).Trim());
+            if (key.Length == 0)
+            {
+                why = "冒号左边不是键名（标签/锚点那种认不全）";
+                return false;
+            }
+
+            int v = colon + 1;
+            while (v < end && char.IsWhiteSpace(line[v]))
+                v++;
+            if (v == colon + 1 && colon + 1 < end)
+            {
+                why = $"键 {key} 的冒号后没有空格（流式里那是一个标量）";
+                return false;
+            }
+            segment = new InlineSegment(key, v, end);
+            return true;
         }
 
         /// <summary>找顶层键（缩进 0 且形如 <c>key:</c>）的行号，找不到返回 -1。</summary>

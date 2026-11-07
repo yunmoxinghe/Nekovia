@@ -28,6 +28,45 @@ namespace ClashUWP.Backend
     /// </summary>
     internal static class AppSettings
     {
+        // ════════════════════════════════════════════════════════════════════
+        // ★【1.0.133 · 前台这四个键的契约】键名与缺省各只有一处定义，且缺省被用在
+        //   <b>三个</b>地方：字段初值、LoadAsync 开头那份局部初值、以及"没有文件"时那次 Apply。
+        //
+        // 【为什么现在才收】1.0.132 那次是分叉被实测出来才动的（Docs/71）；这轮把同一条纪律
+        //   铺到其余把手上。其中 <c>subAutoHours</c> 是真有一对读写两边各写一遍字面量：
+        //   写侧用 <c>SubscriptionManager.AutoHoursKey</c>，读侧以前直接写 "subAutoHours" ——
+        //   改常量的那一次，界面照样写、前台照样读不到，症状与 ipv6 那次同形。
+        //   现在读侧引用同一个常量。
+        //
+        // 【为什么 autoProbe / panelMultiEntry 也起名】这两个目前只有一个读者（手改文件），
+        //   但它们的<b>缺省</b>在本类里写了三遍（字段、局部、无文件分支）。默认值是三处抄一个数，
+        //   键名是一处字面量 —— 前者会分叉，后者不会，所以真正要收的是默认值；
+        //   键名顺手起名的代价接近零，而它让 Docs 可以引用得动（引用一个字面量没法引用）。
+        // ════════════════════════════════════════════════════════════════════
+
+        /// <summary><c>autoProbe</c> 的键名。</summary>
+        internal const string AutoProbeKey = "autoProbe";
+        /// <summary>启动探测的缺省：<b>关</b> —— 理由就是 <see cref="AutoProbe"/> 那整段注释。</summary>
+        internal const bool DefaultAutoProbe = false;
+        /// <summary><c>panelMultiEntry</c> 的键名。</summary>
+        internal const string PanelMultiEntryKey = "panelMultiEntry";
+        /// <summary>快速设置面板多条目的缺省：<b>关</b>（平台限制见 <see cref="PanelMultiEntry"/>）。</summary>
+        internal const bool DefaultPanelMultiEntry = false;
+        /// <summary>
+        /// <c>subAutoHours</c> 的键名 —— ★【1.0.133】别名，不是第二份定义：
+        /// 写侧（<c>SubscriptionManager</c> 界面那支）与读侧（本类）必须同名，
+        /// 口径同 <see cref="Ipv6Key"/>。
+        /// </summary>
+        internal const string SubAutoHoursKey = SubscriptionManager.AutoHoursKey;
+        /// <summary>订阅自动更新的缺省：<b>关</b>，即 <see cref="SubscriptionAutoPolicy.Off"/>。</summary>
+        internal const int DefaultSubAutoHours = SubscriptionAutoPolicy.Off;
+        /// <summary>
+        /// 前台侧这些读数的日志通道名（进滚动日志第二个字段，落到 <c>app.log</c>）。
+        /// ★【1.0.133】一处定义，理由同插件侧 <see cref="LocalSettings.SettingsLogChannel"/>：
+        ///   1.0.133 起 <see cref="SettingsParse"/> 的"认不出值就出声"要把通道名当实参传进去。
+        /// </summary>
+        internal const string FrontLogChannel = "appsettings";
+
         /// <summary>
         /// 启动探测的<b>授权门控</b>。<c>false</c> = 本次进程绝不建 profile、绝不连 VPN。
         ///
@@ -47,7 +86,7 @@ namespace ClashUWP.Backend
         /// 【不想动文件怎么办】<c>debug-cmd.txt</c> 里的 <c>probe</c> 命令是同一份代码的
         ///   显式入口 —— 门控关掉的是<b>自动</b>，不是<b>能</b>。
         /// </summary>
-        internal static bool AutoProbe = false;
+        internal static bool AutoProbe = DefaultAutoProbe;
 
         /// <summary>
         /// ★【1.0.115】快速设置面板是否列出<b>每条订阅</b>的独立条目。
@@ -63,7 +102,7 @@ namespace ClashUWP.Backend
         ///
         /// 【怎么打开】<c>settings.txt</c> 里写 <c>panelMultiEntry=1</c>。
         /// </summary>
-        internal static bool PanelMultiEntry = false;
+        internal static bool PanelMultiEntry = DefaultPanelMultiEntry;
 
         /// <summary>
         /// ★【1.0.119】订阅<b>定时自动更新</b>的间隔（小时）。<c>0</c>（默认）= 关闭。
@@ -81,7 +120,7 @@ namespace ClashUWP.Backend
         ///   <see cref="SubscriptionAutoPolicy"/>（★ 1.0.122 起<b>没有</b>"会话中不动手"那条护栏，
         ///   连着 VPN 也照样更新；改掉的到底是什么由 1.0.123 的生效阶梯决定，见 Docs/64）。
         /// </summary>
-        internal static int SubAutoHours = 0;
+        internal static int SubAutoHours = DefaultSubAutoHours;
 
         /// <summary>
         /// ★【1.0.126 · IPv6 界面出口】隧道对 IPv6 的处理档位（0/1/2，判据本体在
@@ -106,7 +145,7 @@ namespace ClashUWP.Backend
         internal static int Ipv6Arm = LocalSettings.Ipv6ArmDefault;
 
         /// <summary>读到的是默认值还是 settings.txt —— 进日志用，免得又出现"以为切了其实没切"。</summary>
-        internal static string Source = "默认值";
+        internal static string Source = LocalSettings.SourceDefault;
 
         /// <summary>
         /// 异步读一次 <c>settings.txt</c>，把值落到静态字段上并记一行日志。
@@ -127,23 +166,27 @@ namespace ClashUWP.Backend
         /// </summary>
         internal static async Task LoadAsync()
         {
-            bool autoProbe = false;
-            bool panelMultiEntry = false;
-            int subAutoHours = 0;
+            bool autoProbe = DefaultAutoProbe;
+            bool panelMultiEntry = DefaultPanelMultiEntry;
+            int subAutoHours = DefaultSubAutoHours;
             int ipv6Arm = LocalSettings.Ipv6ArmDefault;
-            string source = "默认值";
+            string source = LocalSettings.SourceDefault;
             bool warnPanel = false;
 
             try
             {
                 Windows.Storage.StorageFile? file =
-                    await LocalState.TryGetFileAsync("settings.txt");
+                    await LocalState.TryGetFileAsync(SettingsParse.FileName);
                 if (file == null)
                 {
                     // 没文件是"全新装包后什么都没配"的正常状态，不打警告。
                     // ★【1.0.132】档位这一格不能填 0：0 是"已知会旁路隧道"的那一档，
                     //   而"什么都没配"按官方口径是没人表过态 = 取权威默认（Docs/71）。
-                    Apply(false, false, 0, LocalSettings.Ipv6ArmDefault, "默认值");
+                    // ★【1.0.133】其余三格也不再各写一遍字面量：局部初值、这一行、字段初值
+                    //   引用的是同一批常量（"没文件"与"文件里没这个键"必须是同一个回落，
+                    //   口径同插件侧 Load() 开头那次 ResetToDefaults）。
+                    Apply(DefaultAutoProbe, DefaultPanelMultiEntry, DefaultSubAutoHours,
+                        LocalSettings.Ipv6ArmDefault, LocalSettings.SourceDefault);
                     Log();
                     return;
                 }
@@ -152,25 +195,32 @@ namespace ClashUWP.Backend
                 // ★ 解析走共享层唯一实现（<see cref="SettingsParse"/>），本类不再有第二套真值表。
                 Dictionary<string, string> map = SettingsParse.Parse(text);
 
-                autoProbe = SettingsParse.Bool(map, "autoProbe", false);
-                panelMultiEntry = SettingsParse.Bool(map, "panelMultiEntry", false);
-                // ★ 档位归一在 SubscriptionAutoPolicy 里（白名单外一律 0），
+                autoProbe = SettingsParse.Bool(map, AutoProbeKey, DefaultAutoProbe, FrontLogChannel);
+                panelMultiEntry = SettingsParse.Bool(map, PanelMultiEntryKey, DefaultPanelMultiEntry, FrontLogChannel);
+                // ★ 档位归一在 SubscriptionAutoPolicy 里（白名单外一律"关"），
                 //   这里不写第二套：SettingsParse.Int 只管"是不是整数"，
                 //   "6 小时还是 7 小时"这种业务档位不是它的职责。
+                //   ★【1.0.133】"关"那个数现在也有唯一名字：<see cref="DefaultSubAutoHours"/>。
+                //   ★★【1.0.133.1 装机订正】这里原本<b>没传</b> <paramref name="warnChannel"/> ——
+                //     21:42 那轮实物抓到的：`subAutoHours=abc` 回落成 0 却一行不出，
+                //     同轮的 <c>autoProbe=maybe</c> 与 <c>ipv6=7</c> 各出一行。
+                //     夹具全绿挡不住这一格：<c>AppSettings</c> 没有 link 进任何夹具，
+                //     夹具是<b>自己传</b>通道名去调 <c>NormalizeHours</c> 的，
+                //     所以"函数有声"与"这个调用点有声"是两件事 —— 后者只有上机才看得见。
                 subAutoHours = SubscriptionAutoPolicy.NormalizeHours(
-                    SettingsParse.String(map, "subAutoHours", ""));
+                    SettingsParse.String(map, SubAutoHoursKey, "", FrontLogChannel), FrontLogChannel);
                 // ★【1.0.126】界面出口一加就有第三个读者；★【1.0.132】三处回落收成一处：
                 //   档位的键名、合法区间、缺省档、认不出时回落成哪一档全在
                 //   <see cref="ClashUWP.Vpn.LocalSettings.ParseIpv6Arm"/> 里（对照官方的理由见那里）。
                 ipv6Arm = LocalSettings.ParseIpv6Arm(map);
-                source = "settings.txt";
+                source = SettingsParse.FileName;
                 warnPanel = panelMultiEntry;
             }
             catch (Exception ex)
             {
                 // ★ 只进滚动日志，不写 debug-out：这条路是启动装配，没有命令方在读结果。
-                source = $"默认值（读取失败 {ex.GetType().Name}）";
-                RollingLog.Error("appsettings", "settings.txt", ex);
+                source = $"{LocalSettings.SourceDefault}（读取失败 {ex.GetType().Name}）";
+                RollingLog.Error(FrontLogChannel, SettingsParse.FileName, ex);
             }
 
             Apply(autoProbe, panelMultiEntry, subAutoHours, ipv6Arm, source);
@@ -179,7 +229,7 @@ namespace ClashUWP.Backend
             //   ★ 这条不能进 Apply：Apply 也用于"失败路径回默认"，那时 panelMultiEntry 是 false，
             //   判据写了反而像在说"你开了"。
             if (warnPanel)
-                RollingLog.Warn("appsettings",
+                RollingLog.Warn(FrontLogChannel,
                     "panelMultiEntry=1：订阅条目将出现在快速设置面板。" +
                     "受 UWP VPN Plugin 平台限制，A 连着时点 B 会卡在「验证你的登录信息」" +
                     "（请求不进插件，Docs/43+57），必须先手动断开 A 再连 B。");
@@ -230,10 +280,10 @@ namespace ClashUWP.Backend
             int normalized = NormalizeIpv6Arm(arm);
             try
             {
-                // ★ 追加而不是重写整份文件：settings.txt 是 15 个把手共用的，重写必然冲掉别人的键。
+                // ★ 追加而不是重写整份文件：settings.txt 是 20 个把手共用的，重写必然冲掉别人的键。
                 //   同键多行时<b>后一行胜出</b>（SettingsParse.Parse 的循环就是覆盖赋值），
                 //   所以追加在语义上等价于更新（口径同 SubscriptionManager.AppendSettingAsync）。
-                await LocalState.AppendTextAsync("settings.txt", $"{Ipv6Key}={normalized}\n");
+                await LocalState.AppendTextAsync(SettingsParse.FileName, $"{Ipv6Key}={normalized}\n");
             }
             catch (Exception ex)
             {
@@ -241,7 +291,7 @@ namespace ClashUWP.Backend
             }
             Ipv6Arm = normalized;
             LocalSettings.Ipv6 = normalized;
-            RollingLog.Info("appsettings",
+            RollingLog.Info(FrontLogChannel,
                 $"ipv6 档位写入 settings.txt：{Ipv6Key}={normalized}（src={Source}）");
         }
 
@@ -254,7 +304,7 @@ namespace ClashUWP.Backend
             Source = src;
         }
 
-        private static void Log() => RollingLog.Info("appsettings",
+        private static void Log() => RollingLog.Info(FrontLogChannel,
             $"src={Source} autoProbe={(AutoProbe ? 1 : 0)} panelMultiEntry={(PanelMultiEntry ? 1 : 0)} " +
             $"subAutoHours={SubAutoHours} ipv6={Ipv6Arm}");
     }

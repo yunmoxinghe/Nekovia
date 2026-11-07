@@ -46,8 +46,17 @@ namespace ClashUWP.Backend
     /// </summary>
     internal static class SubscriptionAutoPolicy
     {
-        /// <summary>可选间隔（小时）。<c>0</c> = 关闭，永远排第一。</summary>
-        internal static readonly int[] IntervalHours = { 0, 6, 12, 24, 72 };
+        /// <summary>
+        /// ★【1.0.133】"关闭"这个档位的<b>唯一数值定义</b>。以前它是散着的 <c>0</c>：
+        /// 白名单数组的第一格、<see cref="NormalizeHours"/> 的两处 return、<see cref="Label"/>
+        /// 的判据、<c>AppSettings.SubAutoHours</c> 的字段初值与无文件回落各写一遍。
+        /// 这正是 1.0.132 在 <c>ipv6</c> 上刚治过的那一类（Docs/71）—— 默认值写在调用点上，
+        /// 改一处不会让另一处报警。
+        /// </summary>
+        internal const int Off = 0;
+
+        /// <summary>可选间隔（小时）。<see cref="Off"/> = 关闭，永远排第一。</summary>
+        internal static readonly int[] IntervalHours = { Off, 6, 12, 24, 72 };
 
         /// <summary>检查节拍：判据每这么久问一次"到点了吗"（真正动手仍由到点决定）。</summary>
         internal static readonly TimeSpan CheckEvery = TimeSpan.FromMinutes(5);
@@ -56,20 +65,35 @@ namespace ClashUWP.Backend
         internal static readonly int FailBackoffBaseHours = 6;
         internal static readonly int FailBackoffMaxHours = 48;
 
-        /// <summary>把任意字符串归一成白名单里的小时数；认不出来 = 0（关）。</summary>
-        internal static int NormalizeHours(string? raw)
+        /// <summary>
+        /// 把任意字符串归一成白名单里的小时数；认不出来 = <see cref="Off"/>（关）。
+        /// ★【1.0.133】<c>warnChannel</c> 非空时，"写了但被改掉"记一行 —— 出声边界同
+        ///   <see cref="ClashUWP.Vpn.SettingsParse"/>：缺键/空值静默取默认，认不出才出声。
+        /// </summary>
+        internal static int NormalizeHours(string? raw, string? warnChannel)
         {
-            if (!int.TryParse((raw ?? "").Trim(), out int h)) return 0;
+            // ★【1.0.133】出声边界与 SettingsParse 同一条纪律：空/缺键 = 没人表过态，静默取"关"；
+            //   写了但认不出或不在档位上 = 用户的那一次输入被我们改掉 ⇒ 记一行（Docs/72 §二.4）。
+            bool written = !string.IsNullOrWhiteSpace(raw);
+            if (!int.TryParse((raw ?? "").Trim(), out int h))
+            {
+                if (warnChannel != null && written)
+                    ClashUWP.Vpn.RollingLog.Warn(warnChannel, $"subAutoHours 不是整数，回落「关」：「{raw}」");
+                return Off;
+            }
             foreach (int v in IntervalHours)
                 if (v == h) return h;
             // 越界/不在档位上（比如手滑写了 1 或 1000）→ 关。
             // ★ 不"就近取一档"：用户写下一个没打算要的数，最坏结果是不跑，
             //   而不是被自动任务替他选了 6 小时。
-            return 0;
+            if (warnChannel != null && written)
+                ClashUWP.Vpn.RollingLog.Warn(warnChannel,
+                    $"subAutoHours 不在白名单（{string.Join("/", IntervalHours)}）上，回落「关」：「{raw}」");
+            return Off;
         }
 
         internal static string Label(int hours) =>
-            hours == 0 ? "关闭" : $"每 {hours} 小时";
+            hours == Off ? "关闭" : $"每 {hours} 小时";
 
         /// <summary>
         /// 下一次到点的时间（含失败退避）。★ 前置条件是 <see cref="IsOn"/> 为真 ——
@@ -90,7 +114,7 @@ namespace ClashUWP.Backend
         internal static DateTime? NextDueAt(DateTime fetchedAt, int intervalHours, int failStreak) =>
             IsOn(intervalHours) ? DueAt(fetchedAt, intervalHours, failStreak) : (DateTime?)null;
 
-        internal static bool IsOn(int intervalHours) => intervalHours > 0;
+        internal static bool IsOn(int intervalHours) => intervalHours > Off;
 
         /// <summary>一次判据的结论：<see cref="Run"/> 带理由，<see cref="Skip"/> 带原因。</summary>
         internal readonly record struct Decision(bool ShouldRun, string Why)

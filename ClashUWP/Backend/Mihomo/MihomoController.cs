@@ -408,6 +408,67 @@ namespace ClashUWP.Backend.Mihomo
         ///   「bind4: …」/setsockopt 被拒 → AppContainer 不让绑网卡，Go 侧也救不了；
         ///   只有 url-test/healthcheck 噪音 → 说明拨号根本没发起，问题在上游（DNS/路由/规则）。
         ///
+        /// ★【1.0.137 · "拨号失败原文"在官方源码里的完整出处（现读 v1.19.32，
+        ///   本地全量副本 <c>D:\fluentapps\tmp\mihomo-full</c> 与 <c>gh api</c> 取的同一 tag 逐字一致）】
+        ///   一条链，站名与行号都现读过：<c>component/resolver/resolver.go:43</c> 定义
+        ///   <c>ErrIPVersion = errors.New("ip version error")</c>（兄弟 <c>:44 ErrIPv6Disabled</c>
+        ///   = <c>"ipv6 disabled"</c>，<b>两句不同，别混</b>）→
+        ///   产生点有两处：<c>:59 LookupIPv4WithResolver</c> 的 <c>:74</c>（host 能 <c>ParseAddr</c>
+        ///   但不是 v4 ⇒ 即"拿 v6 字面量去要 v4"）与 <c>:106 LookupIPv6WithResolver</c> 的 <c>:124</c>
+        ///   （对称：拿 v4 字面量去要 v6）；而 <c>:155 LookupIPWithResolver</c> 的 <c>:165</c>
+        ///   <c>else if DisableIPv6</c> 会把不带族后缀的 <c>tcp/udp</c> <b>改道</b>到 <c>:59</c>
+        ///   ⇒ 我们档 1 那批 v6 字面量节点走的是 <c>:165 → :59 → :74</c>，
+        ///   所以拿到的是 <c>ip version error</c> 而<b>不是</b> <c>ipv6 disabled</c>
+        ///   （后者只在 network 已被写成 <c>tcp6/udp6</c> 时才从 <c>:107/:108</c> 出来）→
+        ///   <c>component/dialer/dialer.go:380 parseAddr()</c>（由 <c>:41 DialContext</c> 的 <c>:53</c> 调）
+        ///   在 <c>:400</c> 包成 <c>dns resolve failed: %w</c> → 出站协议层再装饰成
+        ///   <c>%s connect error: %w</c>（<c>adapter/outbound/socks5.go:53/74/96/108</c>、
+        ///   <c>trojan.go:223/231/245/253</c>、<c>shadowsocks.go:171/225</c>、<c>http.go:52/66</c>、
+        ///   <c>snell.go:121</c>、<c>sudoku.go:323</c>、<c>shadowsocksr.go:71</c>、<c>gost_relay.go:42</c>；
+        ///   ★ <c>vmess.go:409/417/430/438/604</c> 与 <c>vless.go:355/363/376/384</c> 写的是
+        ///   <c>%s connect error: %s</c> + <c>err.Error()</c> ⇒ <b>错误链在这里断掉</b>，
+        ///   <c>errors.Is</c> 认不出来，见下面④）→
+        ///   <c>tunnel/tunnel.go:627 logMetadataErr()</c> 用
+        ///   <c>log.Warnln("[%s] dial %s … --> %s error: %s", …)</c> 把它<b>打成一行日志</b>
+        ///   （无规则那支 <c>:629</c>，有规则那支 <c>:631</c> 多一段 <c>(match 类型/载荷)</c>）。
+        ///   ⇒ 四件事同时成立，别再混着说：
+        ///   ① 那条的等级是 <b>warning</b> 不是 debug —— 所以 <c>log-level: info</c>
+        ///     （我们的缺省，见 <c>ClashVpnPlugin</c> 里 <c>"log-level": "info"</c>）下
+        ///     <c>/logs</c> <b>照样推</b>；抬 debug 是为了看别的（绑卡 <c>bind4:</c> 那类才是 Debug，
+        ///     原文出自 <c>component/dialer/bind_windows.go:26 fmt.Errorf("bind4: %w", err)</c>）。
+        ///   ② 它是<b>真流量拨号失败</b>才会打的，<b>不是</b>测速/健康检查的产物：
+        ///     <c>adapter/provider/healthcheck.go:183</c> 写的是 <c>_, _ = p.URLTest(…)</c>（错误直接丢），
+        ///     前后只补两行 Debug（<c>:182</c> "Health Checking…"、<c>:184</c> "Health Checked… alive: %t, delay: %d ms"），
+        ///     <c>adapter/outboundgroup/groupbase.go:237 URLTest</c> 也只记个数不记原因
+        ///     （<c>:285/:293</c> 是 Debug 的 failed count）。
+        ///     ⇒ "每轮 url-test 都会拿到一句 <c>ip version error</c>"是<b>错的</b>
+        ///     （Docs/77 §五 就地订正 Docs/68 §十一.3 那句）。
+        ///   ③ REST 那条 <c>GET /proxies/{name}/delay</c> <b>不会</b>把原因串带回响应体：
+        ///     <c>hub/route/proxies.go:128</c> 调到 <c>proxy.URLTest</c>，失败时 <c>delay == 0</c> ⇒
+        ///     走 <c>:135-143</c> 的 <c>StatusServiceUnavailable</c> +
+        ///     <c>newError("An error occurred in the delay test")</c>
+        ///     （<c>hub/route/errors.go:12-24</c> 的 <c>HTTPError</c> 只有一个 <c>Message</c> 字段，
+        ///     ⇒ 正文是 <c>{"message":"An error occurred in the delay test"}</c>，那句话本身不带原因）。
+        ///     ★ <c>delay == 0</c> 不是巧合而是<b>必然</b>：<c>adapter/adapter.go:166</c> 用命名返回
+        ///     <c>(t uint16, err error)</c>，<c>:210 instance, err := p.DialContext(…)</c> 失败就裸 <c>return</c>
+        ///     ⇒ <c>t</c> 还是零值；<c>t</c> 只在 <c>:277</c> 收到响应之后才赋值（<c>:278-282</c> 还把 0 抬成 1）。
+        ///     ⇒ 那支 <c>render.JSON(w, r, err)</c>（要 <c>err != nil &amp;&amp; delay != 0</c>）对"拨号失败"
+        ///     <b>根本走不到</b>，别再把它当我们的 503 正文（旧写法说正文是 <c>{}</c>，已作废）。
+        ///     这就是档 1 实测只看到 <c>503</c> 的机制解释：<b>原因只在日志流里，不在 API 正文里</b>。
+        ///   ④ 一行还是十行由<b>协议</b>决定，捞日志前先认这一条：这一行是 <c>retry()</c> 的<b>每次失败
+        ///     回调</b>（<c>tunnel/tunnel.go:745 fe(err)</c>，循环上限 <c>:741 i &lt; 10</c>），
+        ///     打完紧接着问 <c>:747 shouldStopRetry(err)</c>（<c>:723-734</c>：
+        ///     <c>ErrIPNotFound</c>/<c>ErrIPVersion</c>/<c>ErrIPv6Disabled</c>/<c>loopback.ErrReject</c>
+        ///     四种<b>立即停止重试</b>）⇒ 走 <c>%w</c> 的那批协议（ss/trojan/http/socks5/snell/…）
+        ///     <b>一次拨号只出一行</b>；而 <c>vmess</c>/<c>vless</c> 的 <c>%s connect error: %s</c>
+        ///     把 <c>err.Error()</c> 摊平成字符串、链断了 ⇒ <c>errors.Is</c> 认不出 <c>ErrIPVersion</c>
+        ///     ⇒ 同一原因会<b>重试到十次、出十行</b>。
+        ///   ★ 桥内到底能不能看到这一行：源码同版本，出厂的 <c>clash_bridge.dll</c> 里
+        ///   <c>ip version error</c> 与 <c>dns resolve failed</c> 两段字节都在（Docs/77 §三），
+        ///   而出口只有两个（mihomo 的 <c>log/log.go:19 log.SetOutput(os.Stdout)</c>，
+        ///   宿主进程没有控制台；另一路就是这里的 <c>/logs</c>，<c>hub/route/server.go:124</c>）
+        ///   ⇒ <b>运行时取证仍未做</b>，要一次档 1 的拨号窗口 + 本方法（或界面「内核日志」按钮）。
+        ///
         /// ★【1.0.119】<paramref name="currentLevel"/> = 抓之前内核<b>正在用</b>的 log-level
         ///   （从 <c>GET /configs</c> 读，界面传 <c>Snapshot.LogLevel</c>）。两个作用：
         ///   ① 已经是 <c>debug</c> 就<b>不抬、也不恢复</b> —— 旧实现无条件 PATCH 一次再
@@ -1800,13 +1861,14 @@ namespace ClashUWP.Backend.Mihomo
                 if (total == 0)
                     return sb.ToString().TrimEnd();
 
-                sb.AppendLine("(id | 目标 | 协议 | 链路 | 流量)");
+                sb.AppendLine("(id | 目标 | 协议 | 链路 | 进程 | 可执行路径 | 流量)");
                 int shown = 0;
                 foreach (var c in conns.EnumerateArray())
                 {
                     if (shown++ >= 20) break; // 最多列 20 条
 
                     string id = "?", dst = "?", net = "?", chain = "?";
+                    string process = "(空)", processPath = "(空)";
                     long up = -1, down = -1;
 
                     // ID
@@ -1828,6 +1890,16 @@ namespace ClashUWP.Backend.Mihomo
                         string? mh = meta.TryGetProperty("host", out var hh) ? hh.GetString() : null;
                         if (!string.IsNullOrEmpty(mh) && mh != dst)
                             dst += $"({mh})";
+
+                        // ★ G9 真机验收字段：内核反查到的源进程身份。两者同时为空
+                        //   说明 PROCESS-NAME/PROCESS-PATH 没机会命中；识别到但链路不变，
+                        //   则是规则注入或规则顺序的问题。
+                        process = meta.TryGetProperty("process", out var proc)
+                            ? proc.GetString() ?? "(空)" : "(缺)";
+                        processPath = meta.TryGetProperty("processPath", out var procPath)
+                            ? procPath.GetString() ?? "(空)" : "(缺)";
+                        if (process.Length == 0) process = "(空)";
+                        if (processPath.Length == 0) processPath = "(空)";
                     }
 
                     // 链路
@@ -1847,7 +1919,7 @@ namespace ClashUWP.Backend.Mihomo
                     if (down < 0) down = ReadNumber(c, "downloadTraffic");
 
                     string traffic = up >= 0 || down >= 0 ? $"↑{up}B ↓{down}B" : "";
-                    sb.AppendLine($"{id} | {dst} | {net} | {chain} | {traffic}");
+                    sb.AppendLine($"{id} | {dst} | {net} | {chain} | {process} | {processPath} | {traffic}");
                 }
 
                 if (total > 20)

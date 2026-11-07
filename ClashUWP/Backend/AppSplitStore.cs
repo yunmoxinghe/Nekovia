@@ -68,7 +68,25 @@ namespace ClashUWP.Backend
         ///   前台原样显示出来，用户才分得清"我没写"和"写了但没进去"。
         ///   取不到（没连过、或档案是旧版本写的）就明说，不猜。
         /// </summary>
-        internal static async Task<string> LastInjectionAsync()
+        internal static Task<string> LastInjectionAsync() =>
+            DumpLineAsync("AppSplit=", "(没有记录：本机还没用这个版本连过一次)");
+
+        /// <summary>
+        /// ★【1.0.138.6】上一条会话里<b>插件宿主自己</b>那一遍归因探针的读数
+        ///   （<c>AppSplitProbe=</c>，实现在 <see cref="ProcessLookupProbe"/>）。
+        ///   【为什么要单独一格】<c>AppSplit=</c> 只证明"那几行规则进了内核配置"，
+        ///   而这条功能真正的死因在<b>归因</b>那一步：内核取不到连接表或读不到别人的路径，
+        ///   规则就永远不命中，而且<b>不报错</b>。两个读数分开放，才分得清
+        ///   "没注入" 与 "注入了但命中不了"。前缀不冲突：<c>AppSplit=</c> 按逐字等号匹配。
+        /// </summary>
+        internal static Task<string> PluginProbeAsync() =>
+            DumpLineAsync("AppSplitProbe=", "(没有记录：这台机器还没用带探针的版本连过一次)");
+
+        /// <summary>
+        /// 会话档案取行的<b>唯一</b>实现 —— 两个读者共用，不再各写一遍切分循环
+        /// （本仓反复在治的形状：同一份判定写两遍，早晚分叉）。
+        /// </summary>
+        private static async Task<string> DumpLineAsync(string key, string missingText)
         {
             try
             {
@@ -76,10 +94,10 @@ namespace ClashUWP.Backend
                 foreach (string raw in dump.Split('\n'))
                 {
                     string line = raw.Trim();
-                    if (line.StartsWith("AppSplit="))
-                        return line["AppSplit=".Length..];
+                    if (line.StartsWith(key))
+                        return line[key.Length..];
                 }
-                return "(没有记录：本机还没用这个版本连过一次)";
+                return missingText;
             }
             catch (Exception ex)
             {

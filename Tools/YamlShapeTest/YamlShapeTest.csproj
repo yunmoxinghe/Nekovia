@@ -24,8 +24,21 @@
     <NoWarn>$(NoWarn);CS8632;CS1591;CS0649</NoWarn>
   </PropertyGroup>
     <ItemGroup>
+        <!-- ★【1.0.134 · 扫描器单一来源】行内流式的"引号与嵌套括号感知"扫描只有一份实现，
+             KernelConfig（写侧）与 ConfigNodeView（读侧）都指向它。它必须进夹具：
+             否则这里测的是产品没用的那份，行内改写与界面读取的分歧恰好测不出来。 -->
+        <Compile Include="..\..\ClashUWP\Vpn\YamlFlowScan.cs" Link="YamlFlowScan.cs" />
         <Compile Include="..\..\ClashUWP\Vpn\KernelConfig.cs" Link="KernelConfig.cs" />
+        <!-- ★【1.0.135 · 控制面权威键表】ConfigAuthority 是 KernelConfig 的三个写手唯一的决策来源
+             （"这一档该不该写这一格、写什么值、用户的话算不算"只在这里定义一次）。
+             它必须跟着 link 进来：漏一份就是夹具编译不过（1.0.93 的 SettingsParse 咬过一次），
+             而"补一份副本进夹具"更是本批要消灭的那种第二个来源。 -->
+        <Compile Include="..\..\ClashUWP\Vpn\ConfigAuthority.cs" Link="ConfigAuthority.cs" />
         <Compile Include="..\..\ClashUWP\Vpn\AppSplit.cs" Link="AppSplit.cs" />
+        <!-- ★【1.0.138.6 · G9 判读】探针本体要扫真进程 + P/Invoke，夹具进不去；
+             但"什么读数算有戏、什么读数必须明说静默不命中"这一句是会被界面/日志/Docs
+             当结论读的，必须能用假读数钉死 —— 所以判据单独成一份纯函数并 link 进来。 -->
+        <Compile Include="..\..\ClashUWP\Vpn\ProcessLookupVerdict.cs" Link="ProcessLookupVerdict.cs" />
         <Compile Include="..\..\ClashUWP\Vpn\DnsConfig.cs" Link="DnsConfig.cs" />
         <Compile Include="..\..\ClashUWP\Vpn\LocalSettings.cs" Link="LocalSettings.cs" />
         <Compile Include="..\..\ClashUWP\Vpn\SessionWatchdogPolicy.cs" Link="SessionWatchdogPolicy.cs" />
@@ -37,6 +50,18 @@
              搬进 RouteInclusion.cs 才能钉：v6 排除路由缺失、v6 段塞进 v4 桶这两条
              都只在 ipv6≥1 时才咬人，而这台机器没有 v6 网络，装机永远读不回来。 -->
         <Compile Include="..\..\ClashUWP\Vpn\RouteInclusion.cs" Link="RouteInclusion.cs" />
+        <!-- ★【1.0.138 · Docs/76 补用批】traffic filter 的文本判据（kind:值、六位范围、claims）
+             与接口标识（VpnInterfaceId 的 8 字节）都是"文本进、结构出"的纯函数：
+             平台对象 VpnTrafficFilter / VpnInterfaceId 离线拿不到，装配侧只做搬运，
+             所以能钉住的只有这两份；装错 filter 的方向是"整机旁路/节点宿主不可达"。
+             ForegroundActivation 是插件与前台两端的字面量，它要对着清单断言，必须进夹具。 -->
+        <Compile Include="..\..\ClashUWP\Vpn\VpnFilterSpec.cs" Link="VpnFilterSpec.cs" />
+        <Compile Include="..\..\ClashUWP\Vpn\InterfaceIdSpec.cs" Link="InterfaceIdSpec.cs" />
+        <Compile Include="..\..\ClashUWP\Vpn\ForegroundActivation.cs" Link="ForegroundActivation.cs" />
+        <!-- ★【1.0.138 · Docs/76 §五】数据面版本闸。它的"问平台"被刻意做成可注入的委托，
+             就是为了这一条：缺哪些成员 / 探针抛了怎么办 / 结论怎么出声，全部离线可断言。
+             真实探针经 Stubs.cs 的 ApiInformation 桩编译（恒 false，夹具不依赖它的答案）。 -->
+        <Compile Include="..\..\ClashUWP\Vpn\PlatformCapability.cs" Link="PlatformCapability.cs" />
         <!-- ★【1.0.93 · Docs/48 §四】设置解析收成一份实现后，LocalSettings.cs 直接引用 SettingsParse，
              这个 link 必须跟着补上 —— 否则夹具编译不过（补它的这一刻正是它咬过一次的样子）。 -->
         <Compile Include="..\..\ClashUWP\Vpn\SettingsParse.cs" Link="SettingsParse.cs" />
@@ -70,6 +95,11 @@
              要复现"会话活着而内核不可达"得先把隧道搞成半死状态 —— 那是不能拿用户的网络试的形状。
              SessionPresence.cs 单独成文件就是为了这里：读它的实现（VpnProfileSetup）带 WinRT，link 不动。 -->
         <Compile Include="..\..\ClashUWP\Backend\SessionPresence.cs" Link="SessionPresence.cs" />
+        <!-- ★【1.0.140 · Docs/82 §三.2】"台上有没有会话"的唯一词表。它单独成一份 WinRT-free 文件
+             就是为了这一处：旧写法把同一句话抄在六处循环里，其中五处按名字跳过探测条目，
+             于是"探针自己拨起来的会话"对写入闸隐形 = 官方背书的僵尸条目诞生条件。
+             这份判据在装机上读不回来（要先把探针停在 Connecting 那一秒掐住写入），只能离线钉。 -->
+        <Compile Include="..\..\ClashUWP\Backend\SessionVocabulary.cs" Link="SessionVocabulary.cs" />
         <Compile Include="..\..\ClashUWP\Backend\ConfigApplyPolicy.cs" Link="ConfigApplyPolicy.cs" />
         <!-- ★【1.0.91】MihomoController.DiagnoseKernelAsync 读内核配置路径要用 LocalStatePaths，
              这个类只依赖 Windows.Storage.ApplicationData，link 得动；

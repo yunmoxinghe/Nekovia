@@ -128,6 +128,39 @@ internal static class Program
         // ★【1.0.129】三档写出来的 v6 键与 mihomo 自己的默认值对齐（对照 Verge 源码那批）。
         Ipv6VergeAlignShapes129();
 
+        // ★【1.0.134 · 行内 dns 按档改写】<c>dns: {…}</c> / <c>tun: {…}</c> 这类行内流式订阅
+        //   以前整块不改且不出声（Docs/68 §七 的真债）：同一个档位两种数据面，快照上看不出差别。
+        //   这一组钉的是行内改写器的三类边界 —— 该改的改到、不敢动的出声、跑两遍逐字相同。
+        InlineShapes134();
+
+        // ★【1.0.136 · MTU 单一来源】1400 从前在 C# 侧有四份（VpnPluginConfig、KernelConfig 的
+        //   tun 种子块、ClashVpnPlugin.s_lastBridgeMtu 初值、两处手抄的 profile XML）。
+        //   这一组钉三件事：数字只剩一处、profile 里的畸形 mtu/maxFrame 折不出非法值、
+        //   以及被撤回的那条末尾兜底不许再以"减法"的形式回来（<maxFrame>0</maxFrame> 会把
+        //   mtu 算成 4294967295 送进 VpnChannel.Start）。
+        MtuShapes136();
+
+        // ★【1.0.138 · Docs/76 补用批】traffic filter 三格 / 接口标识 / 前景激活字面量 /
+        //   这一批新把手的默认值表。前三条的平台对象离线拿不到，而装错的方向
+        //   （整机旁路、节点宿主不可达、弹不出 UI）都不是"少一条"而是"更糟"。
+        PlatformGapShapes138();
+
+        // ★【G9 · 系统应用分流的离线判据】名单如何折成 PROCESS-NAME/PROCESS-PATH、
+        //   为什么要排在订阅 rules 首条前、哪些形态必须出声拒绝。这里只证明装配形状；
+        //   “沙箱能否识别第三方进程”和“目标链是否真的改变”必须由真机 connections 证明。
+        AppSplitShapes();
+
+        // ★【1.0.138.6 · 归因判读本身】上一版探针把"只看见自己 + 取表被拒"印成"有戏"，
+        //   而这句话是会被界面/日志/Docs 当结论读的。判据搬进 ProcessLookupVerdict
+        //   就是为了在这里用假读数钉死：什么形状算有戏、什么形状必须明说静默不命中。
+        ProbeVerdictShapes138();
+
+        // ★【1.0.140 · Docs/82 §三.2】"台上有没有会话"收成一份词表之后，它必须能被假读数钉死。
+        //   这一组是<b>本批唯一能证 §三.2 的手段</b>：装机上要复现"探针正停在 Connecting 的那一秒
+        //   恰好有一次订阅 Add"只能靠碰运气，而判据本身的三种形状（有会话 / 读不出 / 干净）
+        //   全部是纯数据进、结论出。措辞也一起钉 —— 那几句话同时是 Docs/51/52/55/57 里的历史证据。
+        SessionVocabularyShapes140();
+
         Console.WriteLine(_fail == 0 ? "ALL OFFLINE TESTS PASSED" : _fail + " FAIL");
         return _fail == 0 ? 0 : 1;
     }
@@ -1696,15 +1729,15 @@ internal static class Program
         // ── ② 档位区间的读写同一个契约（界面出口新加的第 3 个调用点）──────────
         Check("1.0.126 区间: 0/1/2 三档读回原值；3 与空值一律回落 0（不许就近取一档）",
               SettingsParse.Int(SettingsParse.Parse("ipv6=0"), "ipv6", 0,
-                                LocalSettings.Ipv6ArmMin, LocalSettings.Ipv6ArmMax) == 0 &&
+                                LocalSettings.Ipv6ArmMin, LocalSettings.Ipv6ArmMax, null) == 0 &&
               SettingsParse.Int(SettingsParse.Parse("ipv6=1"), "ipv6", 0,
-                                LocalSettings.Ipv6ArmMin, LocalSettings.Ipv6ArmMax) == 1 &&
+                                LocalSettings.Ipv6ArmMin, LocalSettings.Ipv6ArmMax, null) == 1 &&
               SettingsParse.Int(SettingsParse.Parse("ipv6=2"), "ipv6", 0,
-                                LocalSettings.Ipv6ArmMin, LocalSettings.Ipv6ArmMax) == 2 &&
+                                LocalSettings.Ipv6ArmMin, LocalSettings.Ipv6ArmMax, null) == 2 &&
               SettingsParse.Int(SettingsParse.Parse("ipv6=3"), "ipv6", 0,
-                                LocalSettings.Ipv6ArmMin, LocalSettings.Ipv6ArmMax) == 0 &&
+                                LocalSettings.Ipv6ArmMin, LocalSettings.Ipv6ArmMax, null) == 0 &&
               SettingsParse.Int(SettingsParse.Parse("ipv6="), "ipv6", 0,
-                                LocalSettings.Ipv6ArmMin, LocalSettings.Ipv6ArmMax) == 0);
+                                LocalSettings.Ipv6ArmMin, LocalSettings.Ipv6ArmMax, null) == 0);
 
         // ── ③ 顶层内核 v6 开关与订阅原文无关 ────────────────────────────────
         const string Pool6 = "fdfe:dcba:9876::/64";
@@ -1790,14 +1823,16 @@ internal static class Program
         string poolArm2 = KernelConfig.Transform(SubPool6, null, null, 2, Pool6, out _, out string poolNote2);
         Check("1.0.129 档 2: 订阅的 fake-ip-range6 与生效池不同 ⇒ 改成生效池并出声（否则假 v6 不进隧道）",
               poolArm2.Contains("fake-ip-range6: " + Pool6) && !poolArm2.Contains("fd99:1::") &&
-              poolNote2.Contains("覆盖订阅"), poolArm2 + " || " + poolNote2);
+              // ★【1.0.135 · 措辞归一】旧文案是这一格自己拼的"覆盖订阅"，块写手现在统一说
+              //   <c>{键}:{旧值}→{新值}</c>。比旧文案多带的信息是"从哪个池改过来的"（取证要的正是这个）。
+              poolNote2.Contains($"fake-ip-range6:fd99:1::/64→{Pool6}"), poolArm2 + " || " + poolNote2);
 
         string poolArm2Same = KernelConfig.Transform(
             SubPool6.Replace("fd99:1::/64", "fdfe:dcba:9876::0/64"), null, null, 2, Pool6,
             out _, out string poolNote2b);
         Check("1.0.129 档 2: 订阅池与生效池同一网络号（写法不同）⇒ 不改也不出声",
               poolArm2Same.Contains("fake-ip-range6: fdfe:dcba:9876::0/64") &&
-              !poolNote2b.Contains("覆盖订阅"), poolArm2Same + " || " + poolNote2b);
+              !poolNote2b.Contains("fake-ip-range6"), poolArm2Same + " || " + poolNote2b);
 
         string poolArm1 = KernelConfig.Transform(SubPool6, null, null, 1, Pool6, out _, out _);
         Check("1.0.129 档 1: 订阅的 fake-ip-range6 一个字节都不碰（顶层 false 解析时清空，改原文无收益）",
@@ -1815,6 +1850,297 @@ internal static class Program
               withDrop.Dropped.Count > 0 && Occurrences(withDrop.Describe(), "剔除=") == 1 &&
               Occurrences(noDrop.Describe(), "剔除=") == 0,
               withDrop.Describe() + " || " + noDrop.Describe());
+    }
+
+    /// <summary>
+    /// ★【1.0.134 · 行内 dns 按档改写】行内流式订阅（<c>dns: {…}</c> / <c>tun: {…}</c>）的改写判据。
+    ///
+    /// 【这一组钉的是什么】Docs/68 §七 记的真债：这类订阅以前<b>整块不改且不出声</b>，
+    ///   于是同一个档位有两种数据面 —— 块写法拿到 fake-ip + 档位 v6 键全套，行内写法拿到
+    ///   订阅原文（常见就是 <c>enhanced-mode: redir-host</c>，而 run 24 实测 redir-host 下
+    ///   国内解析器给污染答案、域名流量必死），且快照里一行线索都没有。
+    /// 【三类边界，缺一类都算没钉住】
+    ///   ① 该改的改到，且与块写法那一支<b>同一份键表</b>（含"缺才补"与"已满足不动"两种语义）；
+    ///   ② 不敢动的出声：跨行流式、<c>key:value</c> 无空格（流式里那是一个标量）——
+    ///      改坏 YAML 的代价是"内核起不来但隧道照装"（run 25），宁可漏改；
+    ///   ③ 幂等：跑第二遍逐字相同。补写键如果不判已存在，重复连接会把同一个键写出两三个，
+    ///      而 yaml.v3 对重复键<b>直接报错</b>。
+    /// </summary>
+    private static void InlineShapes134()
+    {
+        const string Pool6 = "fdfe:dcba:9876::/64";
+        const string Head = "mode: rule\n";
+        const string InlineDns = Head +
+            "dns: {enable: true, enhanced-mode: redir-host, ipv6: false, " +
+            "nameserver: ['https://doh.pub/dns-query', 'https://dns.alidns.com/dns-query']}\n";
+
+        static string DnsRow(string yaml) => yaml.Split('\n').First(l => l.StartsWith("dns:"));
+
+        // ── ① 键表与块写法对齐 ────────────────────────────────────────────
+        string i2 = KernelConfig.Transform(InlineDns, null, null, 2, Pool6, out _, out string n2);
+        string row2 = DnsRow(i2);
+        Check("1.0.134 行内 dns: redir-host 被强制成 fake-ip（数据面地基，不分档位）",
+              row2.Contains("enhanced-mode: fake-ip") && !row2.Contains("redir-host"), row2);
+        Check("1.0.134 行内 dns 档 2: 订阅的 ipv6: false 抬成 true，缺的 v6 池补生效池（与 include 路由同源）",
+              row2.Contains("ipv6: true") && row2.Contains("fake-ip-range6: " + Pool6) &&
+              TopIpv6Value(i2) == "true", row2);
+        Check("1.0.134 行内 dns: 缺 fake-ip-range / fake-ip-filter 也补（同块写法那一份键表）",
+              row2.Contains("fake-ip-range: 198.18.0.1/16") &&
+              row2.Contains("fake-ip-filter: ['*.lan'"), row2);
+        Check("1.0.134 行内 dns: 白名单外的段逐字保留 —— nameserver 里带引号的逗号不许被当成段分隔",
+              row2.Contains("nameserver: ['https://doh.pub/dns-query', 'https://dns.alidns.com/dns-query']"), row2);
+        Check("1.0.134 行内 dns: 补写不写出重复键（一个键只出现一次；yaml.v3 遇重复键直接报错）",
+              Occurrences(row2, "enhanced-mode:") == 1 && Occurrences(row2, "ipv6:") == 1 &&
+              Occurrences(row2, "fake-ip-range:") == 1 && Occurrences(row2, "fake-ip-range6:") == 1, row2);
+        Check("1.0.134 行内 dns: 改写要出声（快照 DNS覆盖= 里看得见改了哪几个键）",
+              n2.Contains("行内") && n2.Contains("enhanced-mode"), n2);
+        Check("1.0.134 行内 dns: ★ 跑第二遍逐字相同（幂等 ⇒ 多轮热重载不会越插越多）",
+              KernelConfig.Transform(i2, null, null, 2, Pool6, out _, out _) == i2, DnsRow(i2));
+
+        string i1 = KernelConfig.Transform(InlineDns, null, null, 1, Pool6, out _, out _);
+        string row1 = DnsRow(i1);
+        Check("1.0.134 行内 dns 档 1: 压成 ipv6: false（AAAA 封堵），但不写 v6 池（顶层 false 时那是死配置）",
+              row1.Contains("ipv6: false") && !row1.Contains("fake-ip-range6") &&
+              TopIpv6Value(i1) == "false", row1);
+
+        string i0 = KernelConfig.Transform(InlineDns, null, null, 0, Pool6, out _, out _);
+        string row0 = DnsRow(i0);
+        Check("1.0.134 行内 dns 档 0: fake-ip 照强制（与档位无关），v6 键按订阅原文且顶层不写",
+              row0.Contains("enhanced-mode: fake-ip") && row0.Contains("ipv6: false") &&
+              !row0.Contains("fake-ip-range6") && TopIpv6Value(i0) == null, row0);
+
+        const string InlinePool6Diff = Head + "dns: {enhanced-mode: fake-ip, fake-ip-range6: fd99:1::/64}\n";
+        string p1 = KernelConfig.Transform(InlinePool6Diff, null, null, 1, Pool6, out _, out _);
+        Check("1.0.134 行内 dns 档 1: 订阅的 v6 池一个字节不碰（同块写法：清空交给 parseIPV6）",
+              DnsRow(p1).Contains("fake-ip-range6: fd99:1::/64"), DnsRow(p1));
+        string p2 = KernelConfig.Transform(InlinePool6Diff, null, null, 2, Pool6, out _, out string np2);
+        Check("1.0.134 行内 dns 档 2: 与生效池不同的订阅池改成生效池，并在出声里带上旧值",
+              DnsRow(p2).Contains("fake-ip-range6: " + Pool6) && !p2.Contains("fd99:1::") &&
+              np2.Contains("fake-ip-range6:fd99:1::/64→"), p2 + " || " + np2);
+        string p2same = KernelConfig.Transform(
+            InlinePool6Diff.Replace("fd99:1::/64", "fdfe:dcba:9876::0/64"), null, null, 2, Pool6,
+            out _, out string np2same);
+        Check("1.0.134 行内 dns 档 2: 同一网络号只是写法不同 ⇒ 不改也不提这个键（归一后比较，同 1.0.129）",
+              DnsRow(p2same).Contains("fake-ip-range6: fdfe:dcba:9876::0/64") &&
+              !np2same.Contains("fake-ip-range6"), p2same + " || " + np2same);
+
+        string emptyMap = KernelConfig.Transform(Head + "dns: {}\n", null, null, 0, Pool6, out _, out _);
+        Check("1.0.134 行内 dns: 空映射 {} 补齐时不写出 {, …}（头一个键前面不许有逗号）",
+              emptyMap.Contains("dns: {enhanced-mode: fake-ip, fake-ip-range: 198.18.0.1/16"), emptyMap);
+
+        // ── ② 不敢动就出声 ───────────────────────────────────────────────
+        string cross = KernelConfig.Transform(
+            Head + "dns: {enable: true,\n      enhanced-mode: redir-host}\n", null, null, 2, Pool6,
+            out _, out string nCross);
+        Check("1.0.134 行内 dns 跨行流式: 整行解析不开 ⇒ 一条不改（改坏 YAML 的代价见 run 25）但要出声",
+              cross.Contains("enhanced-mode: redir-host") && nCross.Contains("一条未改") &&
+              nCross.Contains("跨行"), nCross);
+
+        string noSpace = KernelConfig.Transform(Head + "dns: {enhanced-mode:redir-host}\n",
+                                                null, null, 2, Pool6, out _, out string nNoSpace);
+        Check("1.0.134 行内 dns: key:value 冒号后无空格，在流式里那是一个标量 ⇒ 不猜、不改、出声",
+              noSpace.Contains("enhanced-mode:redir-host") && nNoSpace.Contains("一条未改") &&
+              nNoSpace.Contains("没有空格"), nNoSpace);
+
+        // ★ 判据本身的一条订正：键行带注释不等于行内写法。
+        string commented = KernelConfig.Transform(
+            Head + "dns: # 订阅说明\n    enable: true\n    enhanced-mode: redir-host\n",
+            null, null, 2, Pool6, out _, out _);
+        Check("1.0.134 判据订正: `dns: # 注释` 是块写法（旧判据把注释当值 ⇒ 整块静默不改）",
+              commented.Contains("    enhanced-mode: fake-ip") && commented.Contains("    ipv6: true"),
+              commented);
+
+        string blockEmpty = KernelConfig.Transform(
+            Head + "dns:\n    enhanced-mode:\n    enable: true\n", null, null, 2, Pool6,
+            out _, out string nBlockEmpty);
+        Check("1.0.134 块写法 enhanced-mode 值为空: 仍按原样不动（插同缩进行会把它下面的子键挂到新键上），但从静默变出声",
+              blockEmpty.Contains("    enhanced-mode:\n") && !blockEmpty.Contains("fake-ip-range") &&
+              nBlockEmpty.Contains("enhanced-mode 是块写法"), nBlockEmpty);
+
+        // ── ③ 行内 tun ───────────────────────────────────────────────────
+        string tun = KernelConfig.Transform(Head + "tun: {enable: 'true', stack: gvisor}\n",
+                                            null, null, 0, Pool6, out _, out string nTun);
+        Check("1.0.134 行内 tun: 缺 dns-hijack 也补（块写法那一支一直会补，行内以前只改已有的键）",
+              tun.Contains("dns-hijack: [any:53]"), nTun + " || " + tun);
+        Check("1.0.134 行内 tun: enable 写成带引号的 'true' —— 旧正则 /enable:\\s*true/ 漏的那格现在也改 false",
+              tun.Contains("enable: false") && !tun.Contains("'true'"), tun);
+
+        string tunCross = KernelConfig.Transform(Head + "tun: {enable: true,\n      stack: gvisor}\n",
+                                                 null, null, 0, Pool6, out _, out string nTunCross);
+        Check("1.0.134 行内 tun 跨行流式: 退回旧正则 —— enable 在本行仍必须改（否则内核去建 wintun），并说明只改了这些",
+              tunCross.Contains("enable: false") && nTunCross.Contains("只按旧正则改"), nTunCross);
+
+        string tun6 = KernelConfig.Transform(Head + "tun: {enable: false, dns-hijack: [any:53]}\n",
+                                             null, null, 2, Pool6, out _, out _);
+        Check("1.0.134 行内 tun 档 2: 缺 inet6-address 补生效池网络号+1（与块写法同为缺才补）",
+              tun6.Contains("inet6-address: [fdfe:dcba:9876::1/126]"), tun6);
+
+        string tunHijackKept = KernelConfig.Transform(
+            Head + "dns:\n    enhanced-mode: fake-ip\ntun: {enable: false, dns-hijack: ['223.5.5.5:53', any:53]}\n",
+            null, null, 0, Pool6, out _, out _);
+        Check("1.0.134 行内 tun: 现值里已有 any:53 ⇒ 整段不动（订阅另外写的劫持地址是它的，别丢）",
+              tunHijackKept.Contains("dns-hijack: ['223.5.5.5:53', any:53]"), tunHijackKept);
+
+        // ── ④ 1.0.134 留下的那一格：行内订阅上的用户覆盖（本批关掉）────────────
+        // 1.0.134 的判据是"行内 dns 上一条覆盖都不叠"，因为覆盖那一路只在块写法上跑。
+        // 权威键表之后，覆盖是<b>表里的一行</b>，块写法与行内写法拿同一批行 ⇒ 这一格变成
+        // "覆盖真的落进行内配置"；而整行解析不开时，仍旧是全有或全无 + 两件事都说清。
+        DnsConfig overrides = DnsConfig.Parse("nameserver = 223.5.5.5\nfake-ip-range = 198.20.0.1/16\n");
+        Check("1.0.134 夹具前提: 这两条覆盖本身是有效项（不是被 Validate 拒了才没应用）",
+              overrides.Entries.Count == 2 && overrides.Rejected.Count == 0,
+              overrides.Describe());
+        string inlineWithOverride = KernelConfig.Transform(InlineDns, null, overrides, 2, Pool6,
+                                                           out _, out string nInlineOv);
+        Check("1.0.135 ★ 行内 dns 上用户覆盖真的落地（档位键与覆盖同一批行，不再半应用）",
+              overrides.IsEmpty == false &&
+              DnsRow(inlineWithOverride).Contains("nameserver: ['223.5.5.5']") &&
+              DnsRow(inlineWithOverride).Contains("fake-ip-range: 198.20.0.1/16") &&
+              DnsRow(inlineWithOverride).Contains("enhanced-mode: fake-ip") &&
+              nInlineOv.Contains("应用 2 项"),
+              nInlineOv + " || " + DnsRow(inlineWithOverride));
+        Check("1.0.135 行内 dns 覆盖：★ 跑第二遍逐字相同（补写的覆盖键不能越插越多）",
+              KernelConfig.Transform(inlineWithOverride, null, overrides, 2, Pool6, out _, out _)
+                  == inlineWithOverride, DnsRow(inlineWithOverride));
+
+        // ── ⑤ 控制组：同一份覆盖在块写法上照旧叠进去 ─────────────────────────
+        // ★ 控制组的价值在 1.0.135 之后更大了：行内那一支现在也会"应用 N 项"，
+        //   没有这块对照，就无法判断"应用"是不是同一把尺。
+        string blockWithOverride = KernelConfig.Transform(
+            Head + "dns:\n    enable: true\n    nameserver: ['223.6.6.6']\n", null, overrides, 2, Pool6,
+            out _, out string nBlockOv);
+        Check("1.0.134 控制组: 同一份覆盖在块写法上确实叠进去（也盖掉我们刚补的默认池）⇒ 上一条不是判据失效",
+              nBlockOv.Contains("应用 2 项") &&
+              blockWithOverride.Contains("nameserver: ['223.5.5.5']") &&
+              blockWithOverride.Contains("fake-ip-range: 198.20.0.1/16"), nBlockOv + " || " + blockWithOverride);
+
+        // ★ 两种写法拿到的<b>键与值</b>必须一致（值也一样）—— 这正是"同一个决定只写一遍"的判据。
+        //   不逐行比结构：块写法与行内写法的落点本来就不同（前者插行、后者在同一行里补段），
+        //   要钉的是"这一档最终写了哪几格、每格什么值"。
+        static bool HasAll(string yaml, params string[] keys) => keys.All(yaml.Contains);
+        string[] sixDecisions =
+        {
+            "enhanced-mode: fake-ip", "ipv6: true", "fake-ip-range: 198.20.0.1/16",
+            "fake-ip-range6: fdfe:dcba:9876::/64", "fake-ip-filter:", "nameserver: ['223.5.5.5']",
+        };
+        Check("1.0.135 ★ 行内与块写法最终写出的格与值相同（同一个档位只有一套数据面）",
+              HasAll(inlineWithOverride, sixDecisions) && HasAll(blockWithOverride, sixDecisions),
+              DnsRow(inlineWithOverride) + " || " + string.Join(" / ",
+                  blockWithOverride.Split('\n').Where(l => l.StartsWith("    "))));
+
+        // ★ 表驱动最容易悄悄改掉的是**行的位置**（改动前是命令式一段一段 Insert，
+        //   现在是"行序 = 插入顺序 + 锚点"）。这一条把块写法新建键的落点逐字钉死：
+        //   enhanced-mode（锚点空 ⇒ 作第一个子键）→ ipv6（锚 enhanced-mode）→
+        //   fake-ip-range（锚 enhanced-mode，且这条是用户覆盖）→ fake-ip-range6（锚 fake-ip-range）→
+        //   fake-ip-filter（锚 fake-ip-range）→ 订阅原有行（enable / nameserver）在后。
+        // 只取 dns 段：本份配置没有 tun 块，写手会补一个种子块，整份扫"4 空格开头"会把它算进来。
+        static string[] DnsBlockChildKeys(string yaml)
+        {
+            var keys = new List<string>();
+            bool inDns = false;
+            foreach (string l in yaml.Split('\n'))
+            {
+                if (l.StartsWith("dns:"))
+                {
+                    inDns = true;
+                    continue;
+                }
+                if (!inDns)
+                    continue;
+                if (l.Trim().Length == 0)
+                    continue;
+                if (!char.IsWhiteSpace(l[0]))
+                    break;
+                string t = l.TrimStart();
+                keys.Add(t.Substring(0, t.IndexOf(':')));
+            }
+            return keys.ToArray();
+        }
+        string[] blockOrder = DnsBlockChildKeys(blockWithOverride);
+        Check("1.0.135 ★ 块写法的插入次序与 1.0.134 逐字相同（行表只是换了决定处，没换落点）",
+              string.Join(",", blockOrder) ==
+              "enhanced-mode,ipv6,fake-ip-range,fake-ip-range6,fake-ip-filter,enable,nameserver",
+              string.Join(",", blockOrder));
+
+        // ── ⑥ 整行不敢动时：覆盖与档位键一起按原文，但两条都要喊 ───────────────
+        string crossOv = KernelConfig.Transform(
+            Head + "dns: {enable: true,\n      enhanced-mode: redir-host}\n", null, overrides, 2, Pool6,
+            out _, out string nCrossOv);
+        Check("1.0.135 跨行流式 + 覆盖: 全有或全无（一条不落地退回原文）且两件事同时出声",
+              nCrossOv.Contains("一条未改") && nCrossOv.Contains("2 项均未应用") &&
+              nCrossOv.Contains("行内整行未改") && !crossOv.Contains("223.5.5.5") &&
+              !crossOv.Contains("198.20.0.1/16") && crossOv.Contains("redir-host"), nCrossOv);
+
+        // ── ⑦ 被权威表丢掉的覆盖（对照 Verge 的 overridden）必须指名说清 ────────
+        const string Arm1Block = Head + "dns:\n    enable: true\n    enhanced-mode: fake-ip\n";
+        DnsConfig v6Override = DnsConfig.Parse("ipv6 = true\n");
+        string discarded = KernelConfig.Transform(Arm1Block, null, v6Override, 1, Pool6,
+                                                 out _, out string nDiscarded);
+        Check("1.0.135 档 1 + 用户写 dns.ipv6=true: 这一格归应用 ⇒ 不写、并点名说清被丢掉与为什么",
+              discarded.Contains("    ipv6: false") && !discarded.Contains("    ipv6: true") &&
+              nDiscarded.Contains("1 项均未应用：ipv6(由 settings 档位决定（当前档 1 ⇒ false）"),
+              nDiscarded);
+        DnsConfig v6Same = DnsConfig.Parse("ipv6 = false\n");
+        string sameValue = KernelConfig.Transform(Arm1Block, null, v6Same, 1, Pool6,
+                                                 out _, out string nSameValue);
+        Check("1.0.135 同值不算丢弃: 用户写的与档位要写的是同一个值 ⇒ 不再谎报\"均未应用\"（旧写法照报）",
+              sameValue.Contains("    ipv6: false") &&
+              nSameValue.Contains("与生效值一致（无需改动）") && !nSameValue.Contains("均未应用"),
+              nSameValue);
+        DnsConfig range6AtArm1 = DnsConfig.Parse("fake-ip-range6 = fd99:1::/64\n");
+        string deadRange6 = KernelConfig.Transform(Arm1Block, null, range6AtArm1, 1, Pool6,
+                                                  out _, out string nDeadRange6);
+        Check("1.0.135 档 <2 的 fake-ip-range6 是死配置: 一个字节不写 ⇒ 必然算丢弃（同值也不能免）",
+              !deadRange6.Contains("fake-ip-range6") &&
+              nDeadRange6.Contains("fake-ip-range6(需 ipv6=2"), nDeadRange6 + " || " + deadRange6);
+
+        // ── ⑧ tun 块写法不再"改了也不吭声"；enable 缺键不补（表说了算）──────────
+        string tunBlock = KernelConfig.Transform(
+            Head + "tun:\n    enable: true\n    stack: gvisor\n    dns-hijack: [any:53]\n",
+            null, null, 0, Pool6, out _, out string nTunBlock);
+        Check("1.0.135 tun 块写法: enable 被压回 false 这件事现在也要出声（1.0.134 是改完不动声色）",
+              tunBlock.Contains("    enable: false") &&
+              nTunBlock.Contains("tun 块写法：改 enable:true→false"), nTunBlock);
+        // 只看 tun 那一段：订阅没有 dns 块时我们会新建一个，里面本来就有 <c>enable: true</c> ——
+        // 按整份 YAML 判"还有没有 enable:"会把它算进来，判据就空转了。
+        static string TunSection(string yaml)
+        {
+            var list = new List<string>();
+            bool inTun = false;
+            foreach (string l in yaml.Split('\n'))
+            {
+                if (l.StartsWith("tun:"))
+                {
+                    inTun = true;
+                    list.Add(l);
+                    continue;
+                }
+                if (!inTun)
+                    continue;
+                if (l.Trim().Length > 0 && !char.IsWhiteSpace(l[0]))
+                    break;
+                list.Add(l);
+            }
+            return string.Join("\n", list);
+        }
+
+        string tunNoEnable = KernelConfig.Transform(Head + "tun:\n    stack: gvisor\n",
+                                                    null, null, 0, Pool6, out _, out string nTunNoEnable);
+        Check("1.0.135 tun 缺 enable 不补（mihomo 默认就是 false，补一行等于替订阅作者说话），" +
+              "但缺的 dns-hijack 照补",
+              !TunSection(tunNoEnable).Contains("enable:") &&
+              TunSection(tunNoEnable).Contains("dns-hijack: [any:53]") &&
+              nTunNoEnable.Contains("补 dns-hijack"), TunSection(tunNoEnable) + " || " + nTunNoEnable);
+        string inlineTunNoEnable = KernelConfig.Transform(Head + "tun: {stack: gvisor}\n",
+                                                         null, null, 0, Pool6, out _, out _);
+        Check("1.0.135 ★ 行为变化：行内 tun 缺 enable 时也不再补（1.0.134 用 Align 补了，与块写法不一致）",
+              !TunSection(inlineTunNoEnable).Contains("enable:") &&
+              inlineTunNoEnable.Contains("dns-hijack: [any:53]"), TunSection(inlineTunNoEnable));
+        string tunParent = KernelConfig.Transform(
+            Head + "tun:\n    enable:\n    stack: gvisor\n", null, null, 0, Pool6,
+            out _, out string nTunParent);
+        Check("1.0.135 tun enable 是块父键（值为空）: 不动它，但从静默变出声（run 25 的孤儿行同源）",
+              TunSection(tunParent).Contains("    enable:") &&
+              nTunParent.Contains("enable(块写法，未替换)"), nTunParent);
     }
 
     private static int Occurrences(string s, string needle)
@@ -2222,17 +2548,39 @@ internal static class Program
 
         // ① 档位归一：认不出来一律「关」，不"就近取一档"。
         Check("自动: NormalizeHours 只认白名单；认不出来/越界一律=关（不就近取一档）",
-              SubscriptionAutoPolicy.NormalizeHours("6") == 6 &&
-              SubscriptionAutoPolicy.NormalizeHours(" 24 ") == 24 &&
-              SubscriptionAutoPolicy.NormalizeHours("0") == 0 &&
-              SubscriptionAutoPolicy.NormalizeHours("") == 0 &&
-              SubscriptionAutoPolicy.NormalizeHours(null) == 0 &&
-              SubscriptionAutoPolicy.NormalizeHours("1") == 0 &&
-              SubscriptionAutoPolicy.NormalizeHours("1000") == 0 &&
-              SubscriptionAutoPolicy.NormalizeHours("abc") == 0);
+              SubscriptionAutoPolicy.NormalizeHours("6", null) == 6 &&
+              SubscriptionAutoPolicy.NormalizeHours(" 24 ", null) == 24 &&
+              SubscriptionAutoPolicy.NormalizeHours("0", null) == 0 &&
+              SubscriptionAutoPolicy.NormalizeHours("", null) == 0 &&
+              SubscriptionAutoPolicy.NormalizeHours(null, null) == 0 &&
+              SubscriptionAutoPolicy.NormalizeHours("1", null) == 0 &&
+              SubscriptionAutoPolicy.NormalizeHours("1000", null) == 0 &&
+              SubscriptionAutoPolicy.NormalizeHours("abc", null) == 0);
         Check("自动: 关闭那一档永远排第一（默认值必须是「什么都不改」）",
               SubscriptionAutoPolicy.IntervalHours[0] == 0 &&
               !SubscriptionAutoPolicy.IsOn(0) && SubscriptionAutoPolicy.IsOn(6));
+
+        // ★【1.0.133】"关"从散着的 0 收成 Off 一处；出声边界同 SettingsParse：
+        //   写了但被改掉才记一行，空值/缺键静默取默认。
+        Check("1.0.133 Off == 0 且就是白名单第一格（搬家没改语义）",
+              SubscriptionAutoPolicy.Off == 0 &&
+              SubscriptionAutoPolicy.IntervalHours[0] == SubscriptionAutoPolicy.Off &&
+              SubscriptionAutoPolicy.Label(SubscriptionAutoPolicy.Off) == "关闭");
+
+        ClashUWP.Vpn.RollingLog.Clear();
+        int junk = SubscriptionAutoPolicy.NormalizeHours("abc", "appsettings");
+        int onWhitelist = SubscriptionAutoPolicy.NormalizeHours("12", "appsettings");
+        Check("1.0.133 NormalizeHours 认不出/不在档位 → 出声一行；在白名单 → 不出声",
+              junk == SubscriptionAutoPolicy.Off && onWhitelist == 12 &&
+              ClashUWP.Vpn.RollingLog.Count("appsettings", "subAutoHours") == 1,
+              "行数=" + ClashUWP.Vpn.RollingLog.Count("appsettings", "subAutoHours"));
+
+        ClashUWP.Vpn.RollingLog.Clear();
+        int empty = SubscriptionAutoPolicy.NormalizeHours("", "appsettings");
+        Check("1.0.133 空值（没表过态）→ 关，且不出声",
+              empty == SubscriptionAutoPolicy.Off &&
+              ClashUWP.Vpn.RollingLog.Lines.Count == 0,
+              "记了 " + ClashUWP.Vpn.RollingLog.Lines.Count + " 行");
 
         // ② ★★【1.0.122 · 口径换了】连着 VPN 也照样动手：判据里再没有"会话"这一项。
         //   现读 clash-verge-rev：自动与手动是同一个 feat::update_profile（timer.rs 到点只调它），
@@ -2530,5 +2878,741 @@ internal static class Program
         // 每个"端口关着"的正常空态都会改口说"本轮没问到"，判据就反过来骗人了。
         Check("内核分档: Failed 快照的超时位默认 false（默认档不许自称超时）",
               !KernelView.Snapshot.Failed("x").QueryTimedOut);
+    }
+
+    // ── ⑲ 1.0.136 · MTU / maxFrame 的单一来源与区间回落 ────────────────────
+
+    /// <summary>
+    /// ★【1.0.136】<c>VpnPluginConfig.ParseFrameSizes</c> 是唯一决定 mtu/maxFrame 的地方：
+    ///   缺省、读不出、为 0、越界、两格配反五种形态都在那里折一次，并且越界的必须出声。
+    ///   判据分四组：① 缺省与往返不许多嘴；② 两条被修掉的洞（uint 下溢、mtu &lt; 1280 打死 v6）；
+    ///   ③ 不变式对任意畸形输入都成立；④ 内核种子块与 profile 用同一个数（1400 只剩一处）。
+    /// </summary>
+    private static void MtuShapes136()
+    {
+        // ── ① 缺省与往返 ─────────────────────────────────────────────────
+        var roundTrip = VpnPluginConfig.Parse(new VpnPluginConfig().ToXml());
+        Check("1.0.136 profile 往返: 前台 ToXml → 插件 Parse = 1400/1500，且一个字节都没夹（不出声）",
+              roundTrip.Mtu == 1400 && roundTrip.MaxFrame == 1500 &&
+              roundTrip.FrameSizeNote.Length == 0,
+              $"{roundTrip.Mtu}/{roundTrip.MaxFrame} note=[{roundTrip.FrameSizeNote}]");
+
+        var bare = VpnPluginConfig.Parse("<clash><clientIpV4>10.7.0.2</clientIpV4></clash>");
+        Check("1.0.136 没写 mtu/maxFrame 是\"用缺省\"，不是异常 ⇒ 不许占出声通道",
+              bare.Mtu == VpnPluginConfig.DefaultMtu &&
+              bare.MaxFrame == VpnPluginConfig.DefaultMaxFrame &&
+              bare.FrameSizeNote.Length == 0, $"[{bare.FrameSizeNote}]");
+
+        Check("1.0.136 缺省对 = 官方上限对，且 mtu &lt; maxFrame（官方 Remarks 逐字）",
+              VpnPluginConfig.DefaultMtu == VpnPluginConfig.MtuHardLimit &&
+              VpnPluginConfig.DefaultMaxFrame == VpnPluginConfig.MaxFrameHardLimit &&
+              VpnPluginConfig.DefaultMtu < VpnPluginConfig.DefaultMaxFrame,
+              $"{VpnPluginConfig.DefaultMtu}/{VpnPluginConfig.DefaultMaxFrame}");
+
+        // ── ② 两条被修掉的洞 ─────────────────────────────────────────────
+        var zeroFrame = VpnPluginConfig.Parse("<clash><maxFrame>0</maxFrame></clash>");
+        Check("1.0.136 ★ &lt;maxFrame&gt;0&lt;/maxFrame&gt; 不再把 mtu 算成 uint 下溢（旧兜底 MaxFrame-1）",
+              zeroFrame.Mtu == VpnPluginConfig.MtuHardLimit &&
+              zeroFrame.MaxFrame == VpnPluginConfig.DefaultMaxFrame &&
+              zeroFrame.Mtu < zeroFrame.MaxFrame,
+              $"{zeroFrame.Mtu}/{zeroFrame.MaxFrame} note=[{zeroFrame.FrameSizeNote}]");
+        Check("1.0.136 &lt;maxFrame&gt;0&lt;/maxFrame&gt; 这一格要出声（静默回落就是 1.0.132 那条债）",
+              zeroFrame.FrameSizeNote.Contains("maxFrame"), $"[{zeroFrame.FrameSizeNote}]");
+
+        var smallMtu = VpnPluginConfig.Parse("<clash><mtu>100</mtu></clash>");
+        Check("1.0.136 ★ mtu 低于 IPv6 最小链路 MTU 时夹到 1280，不放它打死整个 v6 数据面" +
+              "（gvisor calculateNetworkMTU: linkMTU<1280 ⇒ ErrInvalidEndpointState）",
+              smallMtu.Mtu == VpnPluginConfig.Ipv6MinimumLinkMtu &&
+              smallMtu.MaxFrame > smallMtu.Mtu,
+              $"{smallMtu.Mtu}/{smallMtu.MaxFrame} note=[{smallMtu.FrameSizeNote}]");
+        Check("1.0.136 夹到 1280 也要出声，说清是从多少夹过来的",
+              smallMtu.FrameSizeNote.Contains("100") && smallMtu.FrameSizeNote.Contains("1280"),
+              $"[{smallMtu.FrameSizeNote}]");
+
+        var bigMtu = VpnPluginConfig.Parse("<clash><mtu>9000</mtu></clash>");
+        Check("1.0.136 mtu=9000 夹回官方上限 1400（平台明文 at most 1400），并保住 mtu&lt;maxFrame",
+              bigMtu.Mtu == VpnPluginConfig.MtuHardLimit && bigMtu.MaxFrame == 1500 &&
+              bigMtu.FrameSizeNote.Contains("9000"),
+              $"{bigMtu.Mtu}/{bigMtu.MaxFrame} note=[{bigMtu.FrameSizeNote}]");
+
+        var garbage = VpnPluginConfig.Parse("<clash><mtu>1400x</mtu><maxFrame>-1</maxFrame></clash>");
+        Check("1.0.136 读不出（带单位/负号）⇒ 两格各回缺省，且两格都在出声里点名",
+              garbage.Mtu == 1400 && garbage.MaxFrame == 1500 &&
+              garbage.FrameSizeNote.Contains("mtu") && garbage.FrameSizeNote.Contains("maxFrame"),
+              $"[{garbage.FrameSizeNote}]");
+
+        // ── ③ 不变式：任意畸形输入都折不出非法值 ─────────────────────────
+        string[] nasty = new[] { "", "0", "1", "1279", "1280", "1400", "1401", "1499", "1500",
+                                 "9000", "4294967295", "-1", " 1400 ", "1e3", "abc" };
+        var badShape = new List<string>();
+        foreach (string a in nasty)
+            foreach (string b in nasty)
+            {
+                // 空串 = 元素没值，Parse 的 Element() 把它当"没写"；其余都算显式输入。
+                VpnPluginConfig c = VpnPluginConfig.Parse(
+                    $"<clash><mtu>{a}</mtu><maxFrame>{b}</maxFrame></clash>");
+                bool legal = c.Mtu >= VpnPluginConfig.Ipv6MinimumLinkMtu &&
+                             c.Mtu <= VpnPluginConfig.MtuHardLimit &&
+                             c.MaxFrame > c.Mtu &&
+                             c.MaxFrame <= VpnPluginConfig.MaxFrameHardLimit;
+                if (!legal) badShape.Add($"mtu=[{a}] maxFrame=[{b}] → {c.Mtu}/{c.MaxFrame}");
+            }
+        Check($"1.0.136 ★ 不变式：{nasty.Length * nasty.Length} 组畸形 mtu/maxFrame 组合，" +
+              "折出来恒在 [1280,1400] 且 maxFrame ∈ (mtu,1500]",
+              badShape.Count == 0, string.Join(" | ", badShape.Take(6)));
+
+        var crossed = VpnPluginConfig.Parse("<clash><mtu>1400</mtu><maxFrame>1300</maxFrame></clash>");
+        Check("1.0.136 两格配反（maxFrame &lt; mtu）由 maxFrame 的下界排除，不再靠末尾减法",
+              crossed.Mtu == 1400 && crossed.MaxFrame == 1401 &&
+              crossed.FrameSizeNote.Contains("maxFrame"),
+              $"{crossed.Mtu}/{crossed.MaxFrame} note=[{crossed.FrameSizeNote}]");
+
+        // ── ④ 1400 只剩一处：内核种子块跟着常量走 ─────────────────────────
+        string noTun = KernelConfig.Transform("mode: rule\nproxies:\n  - name: a\n", null, null,
+                                              0, "fdfe:dcba:9876::/64", out _, out _);
+        string? mtuRow = noTun.Split('\n').FirstOrDefault(l => l.Trim().StartsWith("mtu:"));
+        Check("1.0.136 ★ 种子 tun 块的 mtu 行 = VpnPluginConfig.DefaultMtu（不是第二份字面量）",
+              mtuRow == "    mtu: " + VpnPluginConfig.DefaultMtu.ToString(
+                  System.Globalization.CultureInfo.InvariantCulture),
+              $"实际行=[{mtuRow ?? "<无>"}]");
+        Check("1.0.136 种子块的 mtu 与 profile 的缺省 mtu 同一个数（接口 MTU 与内核 MTU 不许分叉）",
+              mtuRow != null && VpnPluginConfig.Parse(new VpnPluginConfig().ToXml()).Mtu == 1400 &&
+              mtuRow.Contains("1400"), $"[{mtuRow}]");
+        Check("1.0.136 种子块跑第二遍逐字相同（幂等：热重载不会多出第二个 mtu 行）",
+              KernelConfig.Transform(noTun, null, null, 0, "fdfe:dcba:9876::/64", out _, out _) == noTun,
+              $"[{mtuRow}]");
+
+        // ★ 这一条是本批的"三处已归一"证据：订阅自带 tun: 块而没有 mtu 行时，我们不补
+        //   （生效值走 clash_bridge_start 的入参，YAML 那格只是文本）—— 记下这个边界，
+        //   免得以后有人以为"块写法也该被权威表管"。
+        string tunNoMtu = KernelConfig.Transform("mode: rule\ntun:\n    enable: true\n    stack: system\n",
+                                                  null, null, 0, "", out _, out _);
+        Check("1.0.136 订阅已有的 tun 块不会被补 mtu 行（种子块才有这一格；边界是刻意的）",
+              !tunNoMtu.Contains("mtu:"), tunNoMtu.Replace("\n", "\\n"));
+    }
+
+    // ── ★【1.0.138 · Docs/76 补用批】────────────────────────────────────
+
+    /// <summary>从可执行目录向上找仓内文件（<c>dotnet run</c> 的 cwd 不能假定是仓根）。</summary>
+    private static string? ReadRepoFile(string relative)
+    {
+        var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
+        for (int i = 0; i < 8 && dir != null; i++, dir = dir.Parent)
+        {
+            string p = System.IO.Path.Combine(dir.FullName, relative);
+            if (System.IO.File.Exists(p))
+                return System.IO.File.ReadAllText(p);
+        }
+        return null;
+    }
+
+    private static void PlatformGapShapes138()
+    {
+        const string selfPfn = "ClashUWP_qv6l5m2krxkp0";
+
+        // ── ① filterApps 的条目判据（VpnFilterSpec.ParseApps）───────────────
+        //   ★ 这一份语法被两处共用：VpnTrafficFilter 的 app 条目与
+        //   VpnPlugInProfile.AppTriggers（VpnProfileSetup 的预配写入）。
+        var d0 = new List<string>();
+        var apps = VpnFilterSpec.ParseApps(
+            @"path:C:\Games\a b.exe, pfn:Microsoft.WindowsCalculator_8wekyb3d8bbwe, fqbn:C:\x\y.exe",
+            selfPfn, d0);
+        Check("1.0.138 filterApps: 路径自带冒号不被切两半（path 的 value = 冒号之后全部）",
+              apps.Count == 3 && apps[0].Kind == "path" && apps[0].Value == @"C:\Games\a b.exe" &&
+              apps[1].Kind == "pfn" && apps[2].Kind == "fqbn" && d0.Count == 0,
+              string.Join(" | ", apps) + " dropped=" + string.Join("/", d0));
+
+        var d1 = new List<string>();
+        var selfForce = VpnFilterSpec.ParseApps("pfn:" + selfPfn.ToUpperInvariant() + ":force", selfPfn, d1);
+        Check("1.0.138 ★ 本包 force 降级 split 并出声（进程内自环 run 13/15/16/17；PFN 大小写不敏感）",
+              selfForce.Count == 1 && !selfForce[0].ForceTunnel && d1.Count == 1 && d1[0].Contains("本包"),
+              "drop=" + string.Join("/", d1));
+
+        var d2 = new List<string>();
+        var otherForce = VpnFilterSpec.ParseApps("pfn:Other.App_abc:force", selfPfn, d2);
+        Check("1.0.138 别的包 force 保留（ForceAllTrafficOverVpn 只在别人身上是分流而不是自环）",
+              otherForce.Count == 1 && otherForce[0].ForceTunnel && d2.Count == 0,
+              "drop=" + string.Join("/", d2));
+
+        var d3 = new List<string>();
+        var badApps = VpnFilterSpec.ParseApps("name:x, pfn:, :y, pfn:ok.app", selfPfn, d3);
+        Check("1.0.138 半认出的条目整条丢弃并记原因（kind 不认 / 值空 / 缺前缀）",
+              badApps.Count == 1 && badApps[0].Value == "ok.app" && d3.Count == 3,
+              "kept=" + badApps.Count + " drop=" + string.Join("/", d3));
+
+        var d4 = new List<string>();
+        var multiline = VpnFilterSpec.ParseApps("pfn:a.b\n\npath:D:\\e f\\g.exe\n", selfPfn, d4);
+        Check("1.0.138 换行也当分隔符（手改 settings.txt 竖着写更常见）",
+              multiline.Count == 2 && multiline[1].Value == @"D:\e f\g.exe" && d4.Count == 0,
+              "kept=" + multiline.Count);
+
+        // ── ② 六位与协议的文本判据（VpnFilterSpec.Parse）───────────────────
+        var r = VpnFilterSpec.Parse(new VpnFilterSpec.Input(
+            Apps: "", Protocol: "TCP",
+            RemoteAddresses: "10.0.0.1, 2001:db8::1, 1.2.3.4/33",
+            RemotePorts: "443, 80-8080, 443-80, 70000",
+            LocalAddresses: "192.168.1.0/24", LocalPorts: "53",
+            AppClaims: " S-1-1-0 ; ;S-1-16-12288 ", SelfPackageFamilyName: selfPfn));
+        Check("1.0.138 协议名大小写归一（TCP → tcp；平台枚举的映射在 VpnAppIds）",
+              r.Protocols.SequenceEqual(new[] { "tcp" }), string.Join(",", r.Protocols));
+        Check("1.0.138 裸地址按族补全长前缀（v4→/32、v6→/128），越界前缀整条丢弃",
+              r.RemoteAddresses.SequenceEqual(new[] { "10.0.0.1/32", "2001:db8::1/128" }),
+              string.Join(",", r.RemoteAddresses));
+        Check("1.0.138 端口：越界与倒序区间整条丢弃、合法区间原样（1 越界地址 + 2 端口 = 3 条出声）",
+              r.RemotePorts.SequenceEqual(new[] { "443", "80-8080" }) && r.Dropped.Count == 3,
+              string.Join(",", r.RemotePorts) + " dropped=" + string.Join("/", r.Dropped));
+        Check("1.0.138 claims 按 ; 切、空项丢（SDDL 里的逗号不能被当分隔符）",
+              r.AppClaims.SequenceEqual(new[] { "S-1-1-0", "S-1-16-12288" }),
+              string.Join("|", r.AppClaims));
+
+        var badProto = VpnFilterSpec.Parse(new VpnFilterSpec.Input(
+            Apps: "", Protocol: "sctp", RemoteAddresses: "", RemotePorts: "",
+            LocalAddresses: "", LocalPorts: "", AppClaims: "", SelfPackageFamilyName: selfPfn));
+        Check("1.0.138 不认识的协议整项丢弃并出声（不猜成 udp；全不认才回落 none）",
+              badProto.Protocols.SequenceEqual(new[] { "none" }) && badProto.Dropped.Count == 1,
+              string.Join(",", badProto.Protocols) + " dropped=" + string.Join("/", badProto.Dropped));
+        string desc = badProto.Describe();
+        Check("1.0.138 判据行：空清单显式印 (空)、丢弃数同批出现、单行不刷长文本",
+              desc.Contains("apps=[(空)]") && desc.Contains("remAddr=[(空)]") &&
+              desc.Contains("丢弃=1") && desc.IndexOf('\n') < 0, desc);
+
+        // ── ②''【1.0.139 · Docs/80 §2.10】协议是<b>列表</b>，且摊平成"一条 filter 一行"───
+        //   平台一条 filter 只能挂一个 VpnIPProtocol、官方枚举无 Any 档 ⇒ "tcp,udp" 必须两条。
+        var twoProto = VpnFilterSpec.Parse(new VpnFilterSpec.Input(
+            Apps: @"path:C:\Windows\System32\curl.exe:split, pfn:Other.App_abc:force",
+            Protocol: "TCP, udp ,tcp", RemoteAddresses: "223.5.5.5/32", RemotePorts: "443-443",
+            LocalAddresses: "", LocalPorts: "", AppClaims: "", SelfPackageFamilyName: selfPfn));
+        Check("1.0.139 协议列表：大小写归一 + 按首次出现顺序去重（tcp,udp 不是 udp,tcp）",
+              twoProto.Protocols.SequenceEqual(new[] { "tcp", "udp" }),
+              string.Join(",", twoProto.Protocols));
+        Check("1.0.139 ★ 摊平条数 = 本包 1 条 + 名单应用数 × 协议数（2×2 ⇒ 共 5）",
+              twoProto.Filters.Count == 5 && twoProto.Describe().Contains("plan=5"),
+              "plan=" + twoProto.Filters.Count + " " + twoProto.Describe());
+        Check("1.0.139 ★ 本包那条永远在最前、只有一条、协议 none 且 Unrestricted（不被目的地收窄）",
+              twoProto.Filters[0].Unrestricted && twoProto.Filters[0].Protocol == "none" &&
+              twoProto.Filters[0].Target.Kind == "pfn" &&
+              twoProto.Filters[0].Target.Value == selfPfn &&
+              !twoProto.Filters[0].Target.ForceTunnel &&
+              twoProto.Filters.Skip(1).All(x => !x.Unrestricted),
+              string.Join(" | ", twoProto.Filters));
+        Check("1.0.139 名单里每个应用各摊到两个协议，且 :force/:split 逐条保留在应用上",
+              twoProto.Filters[1].Target.Value == @"C:\Windows\System32\curl.exe" &&
+              !twoProto.Filters[1].Target.ForceTunnel && twoProto.Filters[1].Protocol == "tcp" &&
+              twoProto.Filters[2].Protocol == "udp" &&
+              twoProto.Filters[3].Target.ForceTunnel && twoProto.Filters[3].Target.Value == "Other.App_abc" &&
+              twoProto.Filters[3].Protocol == "tcp" && twoProto.Filters[4].Protocol == "udp",
+              string.Join(" | ", twoProto.Filters));
+        Check("1.0.139 判据行 proto= 是列表形状（快照读得出这一轮到底摊了哪几个协议）",
+              twoProto.Describe().Contains("proto=[tcp,udp]"), twoProto.Describe());
+
+        var noneWithReal = VpnFilterSpec.Parse(new VpnFilterSpec.Input(
+            Apps: "pfn:a.b", Protocol: "none,tcp", RemoteAddresses: "", RemotePorts: "",
+            LocalAddresses: "", LocalPorts: "", AppClaims: "", SelfPackageFamilyName: selfPfn));
+        Check("1.0.139 none 与显式协议同时出现 ⇒ 丢 none 并出声（None=0 不是\"不限\"）",
+              noneWithReal.Protocols.SequenceEqual(new[] { "tcp" }) &&
+              noneWithReal.Dropped.Count == 1 &&
+              noneWithReal.Dropped[0].Contains("永不匹配"),
+              string.Join(",", noneWithReal.Protocols) + " dropped=" + string.Join("/", noneWithReal.Dropped));
+
+        var onlyNone = VpnFilterSpec.Parse(new VpnFilterSpec.Input(
+            Apps: "pfn:a.b, pfn:c.d", Protocol: "none", RemoteAddresses: "", RemotePorts: "",
+            LocalAddresses: "", LocalPorts: "", AppClaims: "", SelfPackageFamilyName: selfPfn));
+        Check("1.0.139 ★ 协议只剩 none 而名单非空 ⇒ 出声（提示=，不是丢弃=）：这一组大概一条都不命中",
+              onlyNone.Notices.Count == 1 && onlyNone.Notices[0].Contains("2 条 filter") &&
+              onlyNone.Dropped.Count == 0 && onlyNone.Describe().Contains("提示=1"),
+              "notices=" + string.Join("/", onlyNone.Notices) + " " + onlyNone.Describe());
+
+        var noApps = VpnFilterSpec.Parse(new VpnFilterSpec.Input(
+            Apps: "", Protocol: "", RemoteAddresses: "", RemotePorts: "",
+            LocalAddresses: "", LocalPorts: "", AppClaims: "", SelfPackageFamilyName: selfPfn));
+        Check("1.0.139 空值回落 none 但不误报（名单空 ⇒ 没有\"可能永不命中\"可念）；本包那条仍在",
+              noApps.Protocols.SequenceEqual(new[] { "none" }) &&
+              noApps.Notices.Count == 0 && noApps.Dropped.Count == 0 &&
+              noApps.Filters.Count == 1 && noApps.Filters[0].Unrestricted,
+              "n=" + noApps.Filters.Count + " dropped=" + string.Join("/", noApps.Dropped) +
+              " notices=" + string.Join("/", noApps.Notices));
+
+        //   缺省表与解析<b>必须同一条</b>：这一格分叉过一次就是 1.0.132 抬 ipv6 那次的形状
+        //   （缺省写"tcp,udp"，解析读成一条 ⇒ 以为覆盖两族，实则只摊了 tcp）。
+        var defProto = VpnFilterSpec.Parse(new VpnFilterSpec.Input(
+            Apps: "pfn:a.b", Protocol: LocalSettings.DefaultFilterProtocol, RemoteAddresses: "",
+            RemotePorts: "", LocalAddresses: "", LocalPorts: "", AppClaims: "",
+            SelfPackageFamilyName: selfPfn));
+        Check("1.0.139 ★ DefaultFilterProtocol 缺省串被解析成两条协议、摊成 3 条 filter" +
+              "（缺省表与判据同源；旧缺省 none 会让名单里的 filter 一条都不命中）",
+              defProto.Protocols.SequenceEqual(new[] { "tcp", "udp" }) &&
+              defProto.Filters.Count == 3 && defProto.Notices.Count == 0,
+              string.Join(",", defProto.Protocols) + " plan=" + defProto.Filters.Count +
+              " notices=" + string.Join("/", defProto.Notices));
+
+        // ── ②' 臂 → 两个布尔（VpnFilterSpec.Allowances，1.0.138.4 新增 3 号臂）────
+        //   0 = 不构造 assignment；1 = 全 false（19-1）；2 = 只抬 Outbound（19-2）；
+        //   3 = 两个都抬（本次取证臂）。负值/越界按 0 处理（调用方在 min 处已夹过）。
+        var a0 = VpnFilterSpec.Allowances(0);
+        var a1 = VpnFilterSpec.Allowances(1);
+        var a2 = VpnFilterSpec.Allowances(2);
+        var a3 = VpnFilterSpec.Allowances(3);
+        Check("1.0.138.4 臂→布尔映射：1=全 false、2=只 out、3=两个都抬（3 号臂是新增取证臂）",
+              !a0.AllowInbound && !a0.AllowOutbound &&
+              !a1.AllowInbound && !a1.AllowOutbound &&
+              !a2.AllowInbound && a2.AllowOutbound &&
+              a3.AllowInbound && a3.AllowOutbound,
+              $"0=({a0.AllowInbound},{a0.AllowOutbound}) 1=({a1.AllowInbound},{a1.AllowOutbound}) " +
+              $"2=({a2.AllowInbound},{a2.AllowOutbound}) 3=({a3.AllowInbound},{a3.AllowOutbound})");
+        Check("1.0.138.4 负臂/越界臂不产生第三种形状（单调，不会凭空抬 Inbound）",
+              !VpnFilterSpec.Allowances(-1).AllowInbound &&
+              VpnFilterSpec.Allowances(9).AllowInbound &&
+              VpnFilterSpec.Allowances(9).AllowOutbound);
+
+        // ── ③ 平台局域网豁免位与四个桶分家（RouteInclusion）────────────────
+        var inc = new RouteInclusion.Input(
+            ProfileIncludes: new[] { "0.0.0.0/0" },
+            NarrowIncludes: Array.Empty<string>(),
+            UseNarrowIncludes: false,
+            Ipv6Arm: 0,
+            Ipv6Pool: "",
+            ProfileExcludes: new[] { "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                                     "169.254.0.0/16", "8.8.8.0/24" },
+            NodeExcludes: Array.Empty<string>(),
+            ApplyNodeExcludes: false,
+            ExcludeLocalSubnets: 1);
+        var onPlan = RouteInclusion.Build(inc);
+        var offPlan = RouteInclusion.Build(inc with { ExcludeLocalSubnets = 0 });
+        Check("1.0.138 ★ 平台位=1 时四个桶逐字不变（平台位是布尔，不替换我们的排除列表）",
+              onPlan.Ipv4Excludes.Count == 5 && offPlan.Ipv4Excludes.Count == 5 &&
+              onPlan.Ipv4Excludes.SequenceEqual(offPlan.Ipv4Excludes),
+              string.Join(",", onPlan.Ipv4Excludes));
+        Check("1.0.138 ★ 只数\"局域网形状\"的 v4 排除段（RFC1918 三段 + 169.254/16；8.8.8.0/24 不算）",
+              onPlan.PlatformLocalSubnetExempt && onPlan.LocalSubnetShaped == 4,
+              "shaped=" + onPlan.LocalSubnetShaped);
+        Check("1.0.138 关=逐字旧行为：不设位、不算数、判据行不长出这一段",
+              !offPlan.PlatformLocalSubnetExempt && offPlan.LocalSubnetShaped == 0 &&
+              !offPlan.Describe().Contains("平台局域网豁免") &&
+              onPlan.Describe().Contains("平台局域网豁免=1 局域网形状v4段=4"),
+              onPlan.Describe());
+
+        // ── ④ 接口标识的 8 字节闸门（InterfaceIdSpec）──────────────────────
+        bool okDashed = InterfaceIdSpec.TryParse("fe80:0000:0000:0001", out byte[] idA);
+        bool okPlain = InterfaceIdSpec.TryParse("FE80000000000001", out byte[] idB);
+        Check("1.0.138 接口标识两种写法解出同一组字节（长度恰好 8）",
+              okDashed && okPlain && idA.Length == 8 && idA.SequenceEqual(idB),
+              InterfaceIdSpec.Format(idA) + " / " + InterfaceIdSpec.Format(idB));
+        Check("1.0.138 接口标识回显统一成 xxxx:xxxx:xxxx:xxxx（小写，判据行与日志共用）",
+              InterfaceIdSpec.Format(idA) == "fe80:0000:0000:0001", InterfaceIdSpec.Format(idA));
+        string[] badIds =
+        {
+            "", " ", "fe80", "fe80:0000:0000:000", "fe80:0000:0000:00001",
+            "fe8000000000000", "fe800000000000011", "gggg:0000:0000:0001",
+            "fe80-0000-0000-0001", "1:2", "fe80:0000:0000:0001:",
+        };
+        var accepted = badIds.Where(x => InterfaceIdSpec.TryParse(x, out _)).ToList();
+        Check("1.0.138 非法接口标识一律拒绝（不猜、不截断 —— 静默错位的方向是地址对不上）",
+              accepted.Count == 0, string.Join("|", accepted));
+        Check("1.0.138 缺省空串 = 不设这一格（null 是合规的老行为）",
+              LocalSettings.DefaultTunnelInterfaceId.Length == 0 &&
+              !InterfaceIdSpec.TryParse(LocalSettings.DefaultTunnelInterfaceId, out _));
+
+        // ── ⑤ 这一批把手的默认值表（风险臂按用户口径默认开，例外逐条写死）────────
+        Check("1.0.138 ★ 这一批唯一抬起的平台位：excludeLocalSubnets=1（平台随会话撤销豁免）",
+              LocalSettings.DefaultExcludeLocalSubnets == 1);
+        Check("1.0.138 ★ selfSplit 缺省仍是 0：1/2 号臂被实测判死（Docs/08 §5.2 的 19-1、Docs/32），" +
+              "3 号臂只做取证也不抬缺省 —— filter 那三格是\"已接线、按需生效\"，不是死代码",
+              LocalSettings.DefaultSelfSplitTunnel == 0 &&
+              LocalSettings.SelfSplitTunnelMin == 0 &&
+              LocalSettings.SelfSplitTunnelMax == 3);
+        Check("1.0.138 低风险默认开：活动边沿订阅、会话槽、流首包采样 12 条",
+              LocalSettings.DefaultActivityProbe &&
+              LocalSettings.DefaultPlugInContextEnabled &&
+              LocalSettings.DefaultAppIdSample == 12);
+        Check("1.0.138 默认关的三格：前景激活 / profile 触发器 / 路由镜像写",
+              !LocalSettings.DefaultActivateForeground &&
+              !LocalSettings.DefaultProfileAppTriggers &&
+              !LocalSettings.DefaultProfileMirrorRoutes);
+        Check("1.0.138 凭据缓存位默认开（官方样例同一格；我们没有凭据模型 ⇒ 只是平台侧缓存）",
+              LocalSettings.DefaultProfileRememberCredentials);
+        Check("1.0.138 采样条数缺省落在自己的区间里（0..64）",
+              LocalSettings.DefaultAppIdSample >= LocalSettings.AppIdSampleMin &&
+              LocalSettings.DefaultAppIdSample <= LocalSettings.AppIdSampleMax);
+
+        // ── ⑥ 字段初值 / 重置块 / 常量表三者不许分叉 ────────────────────────
+        LocalSettings.SelfSplitTunnel = 3;
+        LocalSettings.ExcludeLocalSubnets = 0;
+        LocalSettings.ActivityProbe = false;
+        LocalSettings.AppIdSample = 3;
+        LocalSettings.PlugInContextEnabled = false;
+        LocalSettings.ActivateForeground = true;
+        LocalSettings.ProfileRememberCredentials = false;
+        LocalSettings.ProfileAppTriggers = true;
+        LocalSettings.ProfileTriggerApps = "pfn:x";
+        LocalSettings.ProfileMirrorRoutes = true;
+        LocalSettings.FilterApps = "pfn:x";
+        LocalSettings.FilterProtocol = "udp";
+        LocalSettings.TunnelInterfaceId = "fe80:0000:0000:0001";
+        LocalSettings.ResetToDefaults();
+        Check("1.0.138 ★ ResetToDefaults 把这一批 13 格全部落回缺省表",
+              LocalSettings.SelfSplitTunnel == LocalSettings.DefaultSelfSplitTunnel &&
+              LocalSettings.ExcludeLocalSubnets == LocalSettings.DefaultExcludeLocalSubnets &&
+              LocalSettings.ActivityProbe == LocalSettings.DefaultActivityProbe &&
+              LocalSettings.AppIdSample == LocalSettings.DefaultAppIdSample &&
+              LocalSettings.PlugInContextEnabled == LocalSettings.DefaultPlugInContextEnabled &&
+              LocalSettings.ActivateForeground == LocalSettings.DefaultActivateForeground &&
+              LocalSettings.ProfileRememberCredentials == LocalSettings.DefaultProfileRememberCredentials &&
+              LocalSettings.ProfileAppTriggers == LocalSettings.DefaultProfileAppTriggers &&
+              LocalSettings.ProfileTriggerApps == LocalSettings.DefaultProfileTriggerApps &&
+              LocalSettings.ProfileMirrorRoutes == LocalSettings.DefaultProfileMirrorRoutes &&
+              LocalSettings.FilterApps == LocalSettings.DefaultFilterApps &&
+              LocalSettings.FilterProtocol == LocalSettings.DefaultFilterProtocol &&
+              LocalSettings.TunnelInterfaceId == LocalSettings.DefaultTunnelInterfaceId,
+              $"selfSplit={LocalSettings.SelfSplitTunnel} local={LocalSettings.ExcludeLocalSubnets} " +
+              $"act={LocalSettings.ActivityProbe} sample={LocalSettings.AppIdSample}");
+
+        // ── ⑦ 前景激活的入口 Id 必须与清单逐字相同 ────────────────────────
+        string? manifest = ReadRepoFile(System.IO.Path.Combine("ClashUWP", "Package.appxmanifest"));
+        Check("1.0.138 ★ ForegroundActivation.AppEntryId 与清单里带 UI 的入口逐字相同" +
+              "（ActivateForeground 第一参是 packageRelativeAppId，不是 URI）",
+              manifest != null &&
+              manifest.Contains("<Application Id=\"" + ForegroundActivation.AppEntryId + "\""),
+              manifest == null ? "读不到 ClashUWP/Package.appxmanifest" :
+                                 "AppEntryId=" + ForegroundActivation.AppEntryId);
+        Check("1.0.138 那个 Id 不是无头 VpnHost（拉错入口 = 界面弹不出来，插件侧等到超时）",
+              ForegroundActivation.AppEntryId != "VpnHost" &&
+              manifest != null && manifest.Contains("<Application Id=\"VpnHost\""));
+
+        // ── ⑧ 数据面能力闸（PlatformCapability）：缺成员就不 Start，探针故障不拆连接 ──
+        var allPresent = PlatformCapability.Check((t, m, n) => true, () => true);
+        Check("1.0.138 闸：六员全在 ⇒ 放行，contract12 记账为 1",
+              allPresent.DataPlanePresent && allPresent.Missing.Length == 0 &&
+              !allPresent.ProbeFaulted && allPresent.ContractV12 &&
+              allPresent.Describe().StartsWith("dataplane=ok"), allPresent.Describe());
+
+        var missingOne = PlatformCapability.Check(
+            (t, m, n) => m != "FlushVpnSendPacketBuffers", () => false);
+        Check("1.0.138 ★ 闸：缺一员 ⇒ 不放行、缺席点名（send 池 7188 那条正建立在这一员上）",
+              !missingOne.DataPlanePresent && missingOne.Missing == "FlushVpnSendPacketBuffers" &&
+              !missingOne.ContractV12 && missingOne.Describe().Contains("不 Start") &&
+              missingOne.Describe().Contains("FlushVpnSendPacketBuffers"), missingOne.Describe());
+
+        var faulted = PlatformCapability.Check(
+            (t, m, n) => throw new InvalidOperationException("元数据查询炸了"), () => true);
+        Check("1.0.138 ★ 闸：探针抛异常 ⇒ fail-open（照旧 Start）+ 明说\"未问到\"，不据此拆会话",
+              faulted.DataPlanePresent && faulted.ProbeFaulted && faulted.Missing.Length == 0 &&
+              faulted.Describe().Contains("未问到") &&
+              faulted.Describe().Contains("元数据查询炸了"), faulted.Describe());
+
+        var contractBoom = PlatformCapability.Check(
+            (t, m, n) => true, () => throw new Exception("x"));
+        Check("1.0.138 闸：contract 查询坏只影响记账那一格（不参与拆连接判定）",
+              contractBoom.DataPlanePresent && !contractBoom.ContractV12, contractBoom.Describe());
+
+        Check("1.0.138 闸的成员表就是数据面那六员（Get/Flush 0 参 ×4、Append 1 参 ×2，无重复）",
+              PlatformCapability.DataPlaneRequired.Length == 6 &&
+              PlatformCapability.DataPlaneRequired.All(
+                  x => x.Parameters == (x.Member.StartsWith("Append") ? 1u : 0u)) &&
+              PlatformCapability.DataPlaneRequired.Select(x => x.Member).Distinct().Count() == 6,
+              string.Join(",", PlatformCapability.DataPlaneRequired.Select(x => x.Member)));
+
+        var fgMember = PlatformCapability.ActivateForegroundMember;
+        Check("1.0.138 可选能力：ActivateForeground 按 名字+参数个数 查（2 参，同官方 sample）",
+              fgMember.Type == "Windows.Networking.Vpn.VpnChannel" &&
+              fgMember.Member == "ActivateForeground" && fgMember.Parameters == 2 &&
+              PlatformCapability.OptionalMemberPresent((t, m, n) => true, fgMember) &&
+              !PlatformCapability.OptionalMemberPresent((t, m, n) => false, fgMember) &&
+              !PlatformCapability.OptionalMemberPresent((t, m, n) => throw new Exception("x"), fgMember),
+              fgMember.Type + "." + fgMember.Member + "/" + fgMember.Parameters);
+
+        PlatformCapability.ResetCacheForTests();
+        var firstCheck = PlatformCapability.CheckDataPlane();
+        bool lastSet = PlatformCapability.Last.HasValue;
+        var secondCheck = PlatformCapability.CheckDataPlane();
+        Check("1.0.138 产品入口：缓存只问一次，结论原样留给快照（桩恒 false ⇒ 六员全缺、不放行）",
+              lastSet && !firstCheck.DataPlanePresent &&
+              firstCheck.Missing.Split(',').Length == 6 &&
+              secondCheck.Missing == firstCheck.Missing &&
+              secondCheck.DataPlanePresent == firstCheck.DataPlanePresent,
+              firstCheck.Describe());
+    }
+
+    private static void AppSplitShapes()
+    {
+        const string Pool6 = "fdfe:dcba:9876::/64";
+
+        var split = AppSplit.Parse(
+            "path|C:\\Windows\\System32\\curl.exe|direct\n" +
+            "NAME|nslookup.exe|reject\n" +
+            "path|C:\\Program Files\\Test App\\app.exe|REJECT\n");
+        Check("G9 名单: kind/target 大小写归一且身份逐字保留",
+              split.Rules.Count == 3 && split.Rejected.Count == 0 &&
+              split.Rules[0].Kind == "path" && split.Rules[0].Target == "DIRECT" &&
+              split.Rules[1].Kind == "name" && split.Rules[1].Identity == "nslookup.exe" &&
+              split.Rules[2].Identity == @"C:\Program Files\Test App\app.exe",
+              string.Join(" | ", split.Rules.Select(r => $"{r.Kind}|{r.Identity}|{r.Target}")));
+
+        IList<string> rules = split.ToMihomoRules();
+        Check("G9 规则: path→PROCESS-PATH、name→PROCESS-NAME，一行一条且不含 YAML 引号",
+              rules.SequenceEqual(new[]
+              {
+                  @"PROCESS-PATH,C:\Windows\System32\curl.exe,DIRECT",
+                  "PROCESS-NAME,nslookup.exe,REJECT",
+                  @"PROCESS-PATH,C:\Program Files\Test App\app.exe,REJECT",
+              }), string.Join(" | ", rules));
+
+        var groupTarget = AppSplit.Parse("name|chrome.exe|星链机场\n");
+        Check("G9 安全闸: 未知组名必须拒绝，绝不能把整份配置解析失败留给内核",
+              groupTarget.IsEmpty && groupTarget.Rejected.Count == 1 &&
+              groupTarget.Rejected[0].Contains("DIRECT / REJECT"),
+              string.Join(" | ", groupTarget.Rejected));
+
+        var unsafeIdentity = AppSplit.Parse("name|bad,name.exe|DIRECT\npath||DIRECT\n");
+        Check("G9 字符闸: 含逗号或空的标识拒绝（会破坏 mihomo 规则/YAML）",
+              unsafeIdentity.IsEmpty && unsafeIdentity.Rejected.Count == 2,
+              string.Join(" | ", unsafeIdentity.Rejected));
+
+        string yaml =
+            "rules:\n" +
+            "  - 'DOMAIN-SUFFIX,local,DIRECT'\n" +
+            "  - 'MATCH,DIRECT'\n";
+        string injected = KernelConfig.Transform(yaml, split, null, 0, Pool6,
+                                                  out string splitNote, out _);
+        string[] outLines = injected.Split('\n');
+        int rulesLine = Array.FindIndex(outLines, l => l.Trim() == "rules:");
+        int curlLine = Array.FindIndex(outLines, l => l.Contains(@"PROCESS-PATH,C:\Windows\System32\curl.exe,DIRECT",
+            StringComparison.Ordinal));
+        int nsLookupLine = Array.FindIndex(outLines, l => l.Contains("PROCESS-NAME,nslookup.exe,REJECT",
+            StringComparison.Ordinal));
+        int spacesLine = Array.FindIndex(outLines,
+            l => l.Contains(@"PROCESS-PATH,C:\Program Files\Test App\app.exe,REJECT", StringComparison.Ordinal));
+        int originalLine = Array.FindIndex(outLines, l => l.Contains("DOMAIN-SUFFIX,local,DIRECT",
+            StringComparison.Ordinal));
+
+        Check("G9 注入: PROCESS 规则位于订阅首条规则之前（首条命中即停，否则兜底会吞掉）",
+              rulesLine >= 0 && curlLine == rulesLine + 1 && nsLookupLine == rulesLine + 2 &&
+              spacesLine == rulesLine + 3 && originalLine > spacesLine,
+              $"rules={rulesLine} curl={curlLine} nslookup={nsLookupLine} spaces={spacesLine} original={originalLine}");
+        Check("G9 注入: 沿用订阅第一条目两空格缩进并用单引号保 Windows 路径",
+              outLines[curlLine] == @"  - 'PROCESS-PATH,C:\Windows\System32\curl.exe,DIRECT'" &&
+              outLines[spacesLine] == @"  - 'PROCESS-PATH,C:\Program Files\Test App\app.exe,REJECT'",
+              outLines[spacesLine]);
+        Check("G9 注入: 三条 name/path 各自计数并在 note 中如实记账",
+              splitNote == "注入 3 条（PROCESS-NAME×1, PROCESS-PATH×2）", splitNote);
+        Check("G9 注入: 原有两条订阅规则一条不少（未匹配流量仍按原链）",
+              injected.Contains("DOMAIN-SUFFIX,local,DIRECT") && injected.Contains("MATCH,DIRECT"),
+              string.Join(" | ", outLines.Where(l => l.Contains("- '"))));
+
+        string noRulesBase = "mode: rule\n";
+        string noRules = KernelConfig.Transform(noRulesBase, split, null, 0, Pool6,
+                                                 out string noRulesNote, out _);
+        Check("G9 边界: 无 rules 块时不注入 PROCESS 行并明确出声（不能让名单静默落空）",
+              !noRules.Contains("PROCESS-") && noRulesNote.Contains("没有 rules 块"), noRulesNote);
+
+        string inline = KernelConfig.Transform("rules: [ 'MATCH,DIRECT' ]\n", split, null, 0, Pool6,
+                                                out string inlineNote, out _);
+        Check("G9 边界: 行内 rules 不动（改流式块风险高）且必须报原因",
+              inline.Contains("rules: [ 'MATCH,DIRECT' ]") && inlineNote.Contains("行内流式"), inlineNote);
+
+        string empty = KernelConfig.Transform("rules:\n", split, null, 0, Pool6,
+                                               out string emptyNote, out _);
+        Check("G9 边界: rules 块无条目时报“没有任何条目”",
+              emptyNote.Contains("没有任何条目"), emptyNote);
+
+        string untouched = KernelConfig.Transform(yaml, AppSplit.Parse(""), null, 0, Pool6,
+                                                   out string emptyListNote, out _);
+        Check("G9 空名单: 不注入 PROCESS 行，rules 段逐字保留（空名单=功能完全关闭）",
+              !untouched.Contains("PROCESS-") && untouched.Contains(yaml) &&
+              emptyListNote == "无名单，rules 未动", emptyListNote);
+
+        var mixed = AppSplit.Parse(
+            "name|good.exe|DIRECT\n" +
+            "bad|身份|DIRECT\n" +
+            "name|second.exe|REJECT\n");
+        string mixedYaml = KernelConfig.Transform(yaml, mixed, null, 0, Pool6, out string mixedNote, out _);
+        Check("G9 畸形行: 合法两条照常注入，畸形一条拒绝并在 note 中计数",
+              mixed.Rules.Count == 2 && mixed.Rejected.Count == 1 &&
+              mixedNote == "注入 2 条（PROCESS-NAME×2, PROCESS-PATH×0），畸形 1 行已忽略" &&
+              mixedYaml.Contains("PROCESS-NAME,good.exe,DIRECT") &&
+              !mixedYaml.Contains("PROCESS-NAME,身份"), mixedNote);
+    }
+
+    // ── ⑨ 1.0.138.6：归因判读本身（探针那句结论） ─────────────────────────
+    //
+    // 【这一组为什么值得单独钉】PROCESS-NAME/PROCESS-PATH 这条功能最坏的失败形态是
+    //   "名单存得下、规则注得进、内核永远不命中，而且不报错"。能把它变成"能看见的答案"的
+    //   就是探针那一句结论 —— 而 1.0.138.5 那句结论<b>错过一次方向</b>：
+    //   前台实测「TcpTable 失败 rc=5 + 除自己外只看见 Idle + 路径成功 1（那 1 个是本包自己）」
+    //   被旧判读（只看 ok > 0）印成了 "⇒ PROCESS-NAME/PROCESS-PATH 有戏"。
+    //   一句会被界面、logtail、Docs 当结论读的话，不能靠现场推理，必须用假读数钉死。
+    private static void ProbeVerdictShapes138()
+    {
+        // ① 1.0.138.5 前台那次真实读数的形状 —— 必须判"不成立"，并且把"静默"说出来。
+        var onDevice = new ProcessLookupVerdict.Reading(
+            IsAppContainer: true, TcpTableReadable: false,
+            ForeignPathOk: 0, SelfPathOk: 1, OpenProcessDenied: 0, VisibleForeignProcesses: 0);
+        Check("G9 判读: 容器内 + 取表被拒 + 只读到自己 ⇒ 不许报有戏（1.0.138.5 那句假绿灯）",
+              !ProcessLookupVerdict.CanAttribute(onDevice) &&
+              !ProcessLookupVerdict.Describe(onDevice).Contains("有戏") &&
+              ProcessLookupVerdict.Describe(onDevice).Contains("AppContainer") &&
+              ProcessLookupVerdict.Describe(onDevice).Contains("静默"),
+              ProcessLookupVerdict.Describe(onDevice));
+
+        // ② 唯一算"有戏"的形状：取表给结果，且读到的是<b>别人</b>。
+        var works = new ProcessLookupVerdict.Reading(
+            IsAppContainer: false, TcpTableReadable: true,
+            ForeignPathOk: 3, SelfPathOk: 1, OpenProcessDenied: 0, VisibleForeignProcesses: 200);
+        Check("G9 判读: 取表可读 + 别人路径成功 ⇒ 才允许报有戏",
+              ProcessLookupVerdict.CanAttribute(works) &&
+              ProcessLookupVerdict.Describe(works).Contains("有戏"),
+              ProcessLookupVerdict.Describe(works));
+
+        // ③ 真值表：两个条件缺一就不成立（"别人成功但表读不到"是最容易被误读的一格 ——
+        //    没有 端口→pid，OpenProcess 成功了也没有对象可查）。
+        Check("G9 判读: 取表被挡时，即使读到别人路径也不算成立（没有 pid 可查）",
+              !ProcessLookupVerdict.CanAttribute(new ProcessLookupVerdict.Reading(
+                  false, false, 5, 1, 0, 100)) &&
+              !ProcessLookupVerdict.CanAttribute(new ProcessLookupVerdict.Reading(
+                  false, true, 0, 1, 0, 100)) &&
+              ProcessLookupVerdict.CanAttribute(new ProcessLookupVerdict.Reading(
+                  false, true, 1, 0, 0, 100)) &&
+              !ProcessLookupVerdict.CanAttribute(new ProcessLookupVerdict.Reading(
+                  false, false, 0, 0, 0, 0)),
+              "四格真值表");
+
+        // ④ 非容器但只读到自己：原因句必须说"只读到自己"，不许赖给 AppContainer
+        //    （赖错原因的下一步就是去改清单，而该改的是机制）。
+        var noContainerSelfOnly = new ProcessLookupVerdict.Reading(
+            IsAppContainer: false, TcpTableReadable: true,
+            ForeignPathOk: 0, SelfPathOk: 1, OpenProcessDenied: 12, VisibleForeignProcesses: 300);
+        string d4 = ProcessLookupVerdict.Describe(noContainerSelfOnly);
+        Check("G9 判读: 非容器 + 表可读 + 只有self ⇒ 原因写\"只读到自己\"，不提容器",
+              !ProcessLookupVerdict.CanAttribute(noContainerSelfOnly) &&
+              d4.Contains("只读到自己") && !d4.Contains("AppContainer"), d4);
+
+        // ⑤ 非容器且一个路径都没读到 —— 第三种原因，不能和第 ④ 格混成一句。
+        string d5 = ProcessLookupVerdict.Describe(new ProcessLookupVerdict.Reading(
+            false, true, 0, 0, 12, 300));
+        Check("G9 判读: 非容器 + 表可读 + self 也没有 ⇒ 原因写\"一个路径都没读到\"",
+              d5.Contains("一个路径都没读到") && !d5.Contains("只读到自己"), d5);
+    }
+
+    // ── 【1.0.140 · Docs/82 §三.2】会话词表：谁算会话、读不出算什么 ────────
+    //
+    // 【这一组为什么值得单独钉】"有没有会话"这一句原本抄在 VpnProfileSetup 的六处循环里，
+    //   其中五处写的是 <c>if (name is "ClashUWP-Probe" or "ClashUWP-Dataface") continue;</c>。
+    //   那行的本意是"探测条目不是用户条目，别把它算进归属/显示"，但它顺手把"它此刻是不是那条
+    //   活会话"也跳掉了 —— 而探测条目<b>真的会拨号</b>（StartupProbes 建完就 ConnectProfileAsync）。
+    //   于是探针在飞的那几十秒里，全局写入闸回"干净"，订阅/基础条目的 Add·Update 就落在
+    //   "平台仍记着会话"的那一刻 = Docs/51/Docs/52 那条最可疑的僵尸条目诞生形状（官方也背书：
+    //   Intune/VPNv2 的已知问题是"活动会话期间删除或并发改写条目 ⇒ 掉线"）。
+    //   ★ 装机上复现那一秒要靠碰运气；判据本身是纯数据进、结论出 ⇒ 只能在这里钉死。
+    private static void SessionVocabularyShapes140()
+    {
+        // ① 本批的实质变化：探测条目自己挂着会话 ⇒ 必须算会话。
+        SessionScan probeLive = SessionVocabulary.Scan(new[]
+        {
+            new ProfileReading("ClashUWP-Probe", "Connected", true),
+        });
+        Check("会话词表: 探测条目 Connected ⇒ 算会话（旧写法按名字 continue，写入闸在这种时刻判'干净'）",
+              probeLive.HasLiveSession && probeLive.Live.Count == 1 &&
+              probeLive.Live[0] == "[ClashUWP-Probe] 状态=Connected",
+              string.Join("、", probeLive.Live));
+
+        // ② 另一半：探针在 Connecting（拨号在路上）同样算 —— 官方那把尺子是两个态。
+        SessionScan probeConnecting = SessionVocabulary.Scan(new[]
+        {
+            new ProfileReading("ClashUWP-Dataface", "Connecting", true),
+        });
+        Check("会话词表: Dataface 探针 Connecting ⇒ 同样算会话（Connecting 是拨号在路上的那个态）",
+              probeConnecting.HasLiveSession &&
+              probeConnecting.Proof("").Contains("ClashUWP-Dataface"),
+              probeConnecting.Proof(""));
+
+        // ③ 但"探针存在"本身不等于会话：Disconnected 的残留条目不该把对账永久锁死。
+        SessionScan probeIdle = SessionVocabulary.Scan(new[]
+        {
+            new ProfileReading("ClashUWP-Probe", "Disconnected", true),
+            new ProfileReading("星链机场", "Disconnected", true),
+        });
+        Check("会话词表: 断开态的探测条目不算会话（收紧判据不许把对账锁死）",
+              !probeIdle.HasLiveSession && probeIdle.UnreadableNames.Count == 0,
+              probeIdle.Proof(""));
+
+        // ④ 外来条目（别的 VPN app 同名）不参与判定 —— IsOurs 这一维仍然归调用方。
+        Check("会话词表: IsOurs=false 的 Connected 条目不算本包的会话",
+              !SessionVocabulary.Scan(new[]
+              {
+                  new ProfileReading("SomeOtherVpn", "Connected", false),
+              }).HasLiveSession);
+
+        // ⑤ 中毒条目（0x80070006）：不整轮拒绝，但判据句必须点名"这几条看不见"。
+        //    ★ 两半都要钉：只钉"不拒绝"会退回旧写法那句冒充看过全场；
+        //      只钉"点名"则有人会把读不出当成会话态，本机一条坏条目锁死全部对账。
+        SessionScan poisoned = SessionVocabulary.Scan(new[]
+        {
+            new ProfileReading("星链机场", SessionVocabulary.Unreadable, true),
+            new ProfileReading("ClashUWP", "Disconnected", true),
+        });
+        string poisonedProof = poisoned.Proof("默认路由在「TP-LINK_81D1」");
+        Check("会话词表: 状态读不出 ⇒ 不判成会话（否则本机那条中毒条目永久锁死对账）",
+              !poisoned.HasLiveSession && poisoned.UnreadableNames.Count == 1 &&
+              poisoned.UnreadableNames[0] == "星链机场",
+              string.Join("、", poisoned.UnreadableNames));
+        Check("会话词表: 但有坏读数时判据句必须点名『看不见』，不许再用肯定句式冒充",
+              poisonedProof.Contains("状态读不出") && poisonedProof.Contains("看不见") &&
+              poisonedProof.Contains("星链机场") &&
+              // 干净那一档的基句必须仍然在里面（profile-* 那些行有 Contains 读者）
+              poisonedProof.StartsWith("清单内无 Connected/Connecting", StringComparison.Ordinal) &&
+              poisonedProof.Contains("默认路由在「TP-LINK_81D1」"),
+              poisonedProof);
+
+        // ⑥ 三态里的"干净"那一档：措辞逐字保持 1.0.139 及以前的形状。
+        SessionScan clean = SessionVocabulary.Scan(new[]
+        {
+            new ProfileReading("ClashUWP", "Disconnected", true),
+        });
+        Check("会话词表: 干净 ⇒ 判据句逐字是旧措辞（历史证据与 Contains 读者都对得上）",
+              !clean.HasLiveSession && clean.UnreadableNames.Count == 0 &&
+              clean.Proof("") == "清单内无 Connected/Connecting" &&
+              clean.Proof("默认路由在「WLAN」") == "清单内无 Connected/Connecting，默认路由在「WLAN」",
+              clean.Proof("默认路由在「WLAN」"));
+
+        // ⑦ 有会话那一档的措辞同样是旧的原话（"本包 [名字] 状态=X"）。
+        Check("会话词表: 有会话 ⇒ 判据句是旧原话『本包 [名字] 状态=X』",
+              probeLive.Proof("") == "本包 [ClashUWP-Probe] 状态=Connected",
+              probeLive.Proof(""));
+
+        // ⑧ 会话态词表本身：只有平台明写的两个态算会话。
+        Check("会话词表: 只有 Connected/Connecting 算会话（Disconnected/读不出/空/未认识别的态都不算）",
+              SessionVocabulary.IsActive("Connected") && SessionVocabulary.IsActive("Connecting") &&
+              !SessionVocabulary.IsActive("Disconnected") &&
+              !SessionVocabulary.IsActive(SessionVocabulary.Unreadable) &&
+              !SessionVocabulary.IsActive("") && !SessionVocabulary.IsActive("NeedsAuthentication"),
+              "六格真值表");
+
+        // ⑨ 探测名字表只服务"归属/显示"那一维：这里判名字，不参与会话判定。
+        Check("会话词表: 两个探测名字都认，用户条目与空名都不认",
+              SessionVocabulary.IsProbeName("ClashUWP-Probe") &&
+              SessionVocabulary.IsProbeName("ClashUWP-Dataface") &&
+              !SessionVocabulary.IsProbeName("ClashUWP") &&
+              !SessionVocabulary.IsProbeName("星链机场") &&
+              !SessionVocabulary.IsProbeName(null),
+              "名字表");
+
+        // ⑩ 多条同时活（官方说至多一条，但平台从没保证过 —— Docs/43 那把 ≥5m56s 的实测就是反例）：
+        //    判据要<b>全部点名</b>而不是"取第一条"，否则第二场会话在日志里隐形。
+        SessionScan twoLive = SessionVocabulary.Scan(new[]
+        {
+            new ProfileReading("星链机场", "Connected", true),
+            new ProfileReading("ClashUWP-Probe", "Connecting", true),
+        });
+        Check("会话词表: 出现多条活会话时全部点名（旧写法遇到第一条就 return，第二条隐形）",
+              twoLive.HasLiveSession && twoLive.Live.Count == 2 &&
+              twoLive.Proof("") == "本包 [星链机场] 状态=Connected、[ClashUWP-Probe] 状态=Connecting",
+              twoLive.Proof(""));
+
+        // ⑪ 空清单（一台干净机器 / 清单里一条本包条目都没有）必须落在"干净"那一档，
+        //    不能因为没读数就退回不可知 —— 那会让首次安装连条目都建不出来。
+        SessionScan none = SessionVocabulary.Scan(Array.Empty<ProfileReading>());
+        Check("会话词表: 空清单 ⇒ 干净（不是不可知），首次安装才建得出条目",
+              !none.HasLiveSession && none.UnreadableNames.Count == 0 &&
+              none.Proof("") == "清单内无 Connected/Connecting",
+              none.Proof(""));
     }
 }
