@@ -36,8 +36,14 @@ namespace ClashUWP
             //   之所以要自建：Debug.WriteLine 带 [Conditional("DEBUG")]，发布版/AOT
             //   里根本不会被编译进去 —— 以前发布版是<b>零日志</b>的。详见 RollingLog 类注释。
             RollingLog.Init(RollingLog.Role.App);
+            // ★【1.0.143】把命令行原样记下来：这个 Main 是 UI 入口与 VpnHost 后台宿主
+            //   <b>共用</b>的（见下面 2026-10-31 那段），而起 vpnClient 宿主时平台带的
+            //   是 <c>-ServerName:...!VpnHost</c> 一类的参数。以前两种形态在 app.log 里
+            //   长得一模一样，只能靠"同 pid 几百毫秒后出现 plugin.log 插件进程启动"猜；
+            //   把 args 印出来，"这一只是不是后台宿主"变成一行就能读的事实。
             RollingLog.Info("app", $"启动 version={RollingLog.PackageVersion()} " +
-                                   $"pid={System.Environment.ProcessId}");
+                                   $"pid={System.Environment.ProcessId} " +
+                                   $"args=[{string.Join(' ', args)}]");
 
             // 启动探针（纯读 profile，不碰路由）现在归后端，且<b>不再阻塞启动线程</b>：
             // 原先在这里同步 GetAwaiter().GetResult() 等 WinRT 异步，是 STA 上的标准死锁形状。
@@ -89,6 +95,24 @@ namespace ClashUWP
             };
 
             Windows.UI.Xaml.Application.Start(_ => new App());
+            // ★★【2026-10-31 现读记一条，别再当成"Main 只在 UI 进程里跑"】
+            //   本方法是这个包<b>两个 &lt;Application&gt; 入口共用的唯一 exe 入口</b>，而清单里
+            //   windows.backgroundTasks 那条 Extension 带着 Executable（1.0.102 臂 B 实测：删掉
+            //   只留 EntryPoint ⇒ 0x80080204「此类型的任务需要自定义后台任务宿主」）⇒
+            //   平台拉 vpnClient 宿主时<b>跑的就是这个 Main</b>，一路跑到这里起 XAML。
+            //   一手实物（pid 7516，同一进程 108 ms 内两行）：
+            //     22:33:56.770 [app.log]    app 启动 pid=7516          ← Main
+            //     22:33:56.878 [plugin.log] bgtask 插件进程启动 pid=7516 ← VpnBackgroundTask.Run
+            //   四个后果：① 宿主进程有一只可被前台化的空帧（有 XAML 那层、无内容树 —— 外壳只在
+            //   OnLaunched 里建，而该进程出生后的前 9 分钟里没有任何 OnLaunched 形状的行）；
+            //   ② StartupProbe 与三个生命周期钩子
+            //   跑在插件宿主里；③ <c>VpnBackgroundTask.Run</c> 里的 <c>Init(Role.Plugin)</c>
+            //   把<b>进程级</b> role 变量翻走，于是同一 pid 的行按调用路径分裂进两个文件
+            //   （.894 那行 probe 由 Main 发起，却写进了 plugin.log）；
+            //   ④ EnsureActivationSubscribed 的闸是进程级 static，自订 hook 只挂到第一个跑
+            //   OnLaunched 的 view（7516 直到 22:43:10 才挂上）。
+            //   取证与判据：Docs/63 §1.2c 第 4 条、§六 第 1d 行。<b>改法未做</b>（要动入口形态，
+            //   会连带臂 C 那条"宿主独立 pid"的装机判据），本批只把事实钉在代码旁边。
         }
 
         /// <summary>
@@ -160,7 +184,10 @@ namespace ClashUWP
 
             if (args.TaskInstance is not { } task || details is null)
             {
-                RollingLog.Info("appservice", "无 TaskInstance 或 TriggerDetails 为空，忽略本次激活");
+                RollingLog.Info("appservice",
+                    $"无 TaskInstance 或 TriggerDetails 为空，忽略本次激活 " +
+                    $"rawType={rawTrigger?.GetType().FullName ?? "(null)"} " +
+                    $"hasTask={args.TaskInstance is not null}");
                 return;
             }
 
@@ -243,6 +270,22 @@ namespace ClashUWP
         /// </summary>
         protected override void OnLaunched(LaunchActivatedEventArgs args)
         {
+            // ★【1.0.143】OnLaunched 以前在正常路径上完全不落字 —— 复盘"哪一个进程的窗口
+            //   被谁填满了"只剩协议/foreground 那几条旁证。这里记一行入口形状：
+            //   kind/prelaunch/外壳是否已建，三种情况（首建、重复 Launch、空宿主被前台化）一眼可分。
+            //   ★ 判空走一个显式的可空别名而不是就地 args is null / args?.：
+            //     本方法有两个调用点（XAML 框架与本类的 OnLaunched(null!)），
+            //     所以参数运行时<b>可能</b>是 null；而就地判空会让编译器把 args 的
+            //     可空状态并回"可能为 null"，下一行 base.OnLaunched(args) 就报 CS8604。
+            //     别名只承担日志，args 保持声明时的状态（1.0.143 编译实测）。
+            LaunchActivatedEventArgs? logArgs = args;
+            RollingLog.Info("launch",
+                logArgs is null
+                    ? $"OnLaunched args=null（补建外壳调用） " +
+                      $"content={(Windows.UI.Xaml.Window.Current?.Content != null ? "有" : "空")} pid={Environment.ProcessId}"
+                    : $"OnLaunched kind={logArgs.Kind} prelaunch={logArgs.PrelaunchActivated} " +
+                      $"content={(Windows.UI.Xaml.Window.Current?.Content != null ? "有" : "空")} pid={Environment.ProcessId}");
+
             // ★★【1.0.72 修复 · 重复 Launch 不许再建一套 Reactor 外壳】
             //   ReactorApplication.OnLaunched 每次都会 <c>new ReactorHost(CreateRootComponent())</c>，
             //   而 <c>Window.Current.Content ??= host.Root</c> 只在空窗口时生效 ——
@@ -324,13 +367,18 @@ namespace ClashUWP
         ///   ⇒ 这里只做三件安全的事：解析 → 记日志 → 把 URL 填进 UI 的输入框。
         ///     <b>必须用户亲手点「拉取并启用」才真正发请求</b>。
         ///
-        /// ★【1.0.122 订正】通知的点击<b>不</b>走这个 override：状态通知由插件宿主引发，
-        ///   落在 <c>…!VpnHost</c> 那个无头入口上，1.0.81 那段 <c>action=viewMainWindow</c>
-        ///   分支从头到尾没被执行过（装机取证链在 Docs/63 §一）。现在通知的正文与按钮都写
-        ///   <c>activationType='protocol'</c>，点击以 <c>clashuwp://open</c> /
-        ///   <c>clashuwp://disconnect?n=…</c> 的<b>协议激活</b>回来 —— 那正好是本应用唯一
-        ///   被装机证明会触发的分发（<c>CoreApplicationView.Activated</c>），
-        ///   所以处理逻辑放在 <see cref="HandleActivation"/> 里，不再留第二份。
+        ///
+        /// ★【1.0.122 订正 → ★★★【2026-10-31 第四次核实：这段的<b>归因那半句作废</b>】】
+        ///   原文写"状态通知由插件宿主引发，落在 <c>…!VpnHost</c> 那个无头入口上"—— 那是<b>推断</b>，
+        ///   且被时间线证伪：<c>Id="VpnHost"</c> 这个入口 1.0.106（提交 <c>8ae2ffb</c>）才出现，
+        ///   而症状注释 1.0.81 就写了 ⇒ 老症状不可能落在一个当时不存在的入口上。
+        ///   另外 <c>plugin.log</c> 里有实物 <c>toast 启动：… 发送器=…!App</c>（1.0.123-B 显式绑定），
+        ///   所以"归属=无头入口"连前提都不成立。<b>落点未定</b>，取证链与撤账逐字在 Docs/63 §1.1/§1.2c。
+        ///   【仍然有效的那半句】通知的正文与按钮现在都写 <c>activationType='protocol'</c>，
+        ///   点击以 <c>clashuwp://open</c> / <c>clashuwp://disconnect?n=…</c> 的<b>协议激活</b>回来，
+        ///   而协议激活是本品被装机证明会触发的分发（<c>CoreApplicationView.Activated</c> 与
+        ///   本 override 两条，热激活时各喂一遍）⇒ 处理逻辑放在 <see cref="HandleActivation"/> 一份，
+        ///   不留第二份。<b>这个改法实测有效，与根因未定是两回事。</b>
         /// </summary>
         protected override void OnActivated(IActivatedEventArgs args)
         {
@@ -343,7 +391,23 @@ namespace ClashUWP
         /// 激活事件的实际处理。★ <see cref="OnActivated"/> 与 <c>CoreApplication.Activated</c>
         /// 两条路都汇到这里，保证逻辑只有一份；★ 热激活时两条各进来一次，
         /// 同一次激活的第二遍由 <see cref="IsSecondDelivery"/> 在这一处收掉。
-        /// ★ 只处理协议激活，别的 kind（文件/分享/toast）原样忽略 —— 本项目不声明那些扩展。
+        /// ★【1.0.141 · Docs/84】处理协议激活、<c>VpnForeground</c> 和 <c>ToastNotification</c>；
+        ///   补外壳那一段提到了 kind 判断<b>之前</b> ⇒ 其余 kind 现在只等于"动作不认识"，
+        ///   不再等于"给你一只空窗口"。本项目不声明文件/分享扩展。
+        /// ★【2026-10-31 现读 + 同日第五次核实，两条各记一半，别只看一条】
+        ///   (1) <c>Launch</c> 激活<b>不经过这里</b>（它由 XAML 框架派发成 <see cref="OnLaunched"/>，
+        ///       而 <c>OnLaunched</c> 自己就建外壳）—— 实物：pid 7516 在 22:43:10 那遍
+        ///       <c>装配完成→已订阅</c> 且零 <c>激活 kind=</c>，是一次真 Launch 把无头宿主的 view 填满了。
+        ///   (2) ★ 但<b>不能</b>据此把"窗口是空的"整笔归给 <c>Main</c> 而放掉下面这句
+        ///       <c>Kind != Protocol</c> 的早退：<b>"前台化某个入口 = 派发 Launch"这一步从未采到</b>，
+        ///       而"全日志 <c>非协议激活，忽略</c> 零次出现"也<b>不是</b>反证 ——
+        ///       那只 view 在 22:43:10 之前连自订 hook 都没装（闸是进程级 static），
+        ///       根本没有执行者，"零次"读不出"没有投递"还是"有投递但没执行者"。
+        ///       ⇒ 本函数是<b>对症候选之一</b>：任何前台激活落进 <c>Content == null</c> 的 view，
+        ///         现状是只留一行"忽略"就 return，不建外壳（官方 <c>OnActivated</c> 样板是自己建）。
+        ///       细则与撤账逐字在 Docs/63 §1.2c 第 5 条（含第五次核实那段）、§六 第 1c/1d 行。
+        ///       ★【1.0.141 · Docs/84】<b>本批已改行为</b>：候选（丙）落地 —— 补外壳提到 kind 判断之前，
+        ///         另补接 <c>ToastNotification</c> 一支（候选（乙）"按 view 订阅"仍未做）。
         /// </summary>
         private void HandleActivation(object args)
         {
@@ -362,25 +426,37 @@ namespace ClashUWP
                 return;
             }
 
-            if (activated.Kind != ActivationKind.Protocol)
+            // ★【1.0.138 · Docs/76 §三.10】插件侧 ActivateForeground 拉起来的这一支。
+            //   它<b>不是</b>协议激活（Kind = VpnForeground，与 protocol 的 URI 参数无关），
+            //   必须先分流，否则会被下面那句"非协议激活，忽略"整条吞掉 ——
+            //   而插件那一侧是同步等在 Complete 上的，吞掉它等于让那次连接失败
+            //   一直悬挂到平台约 10 分钟后取消。
+            if (activated.Kind == ActivationKind.VpnForeground)
             {
-                RollingLog.Info("protocol", "非协议激活，忽略");
+                HandleForegroundActivation(activated);
                 return;
             }
 
-            // ★★【1.0.57】协议<b>冷启动</b>时 OnLaunched 不会被调用，而 Reactor 的窗口
-            //   只在 OnLaunched 里建 ⇒ UI 白屏（1.0.57 实测：URL 解析成功了，
-            //   但 Window 内容树是空的，用户根本看不到输入框）。
-            //   ⇒ 这里补一次窗口创建。反编译确认 ReactorApplication.OnLaunched
-            //     <b>完全不读 args</b>（它只做 BootstrapWinUi2 + 建 ReactorHost +
-            //     Window.Current.Activate），所以传 null! 是安全的。
-            //   ★ 只在外壳还没建时补（Window.Current.Content == null）——
-            //     已经活着的时候再调会把当前内容树替换掉。
+            // ★★★【1.0.141 · Docs/84】补建外壳**提到 kind 判断之前** —— 官方 OnActivated 样板就是这么写的
+            //   （"如果 rootFrame 的 Content 为空…Navigate；Window.Current.Activate()"，
+            //   见 Docs/63 §1.2b 第 3 条那句"非启动激活要自己补外壳"）。
+            //   【治的是什么】任何**前台激活**落进一只 `Window.Current.Content == null` 的 view 时，
+            //   旧形状是"记一行 `非协议激活，忽略` 就 return" ⇒ 平台已经把窗口前台化了，
+            //   用户看到的就是那只**有 frame、无内容树**的空窗口。
+            //   【为什么会存在这种 view】`Main` 是这个包两个 `<Application>` 入口共用的唯一 exe 入口，
+            //   它无条件跑到 `Windows.UI.Xaml.Application.Start(_ => new App())` ⇒ vpnClient 任务宿主
+            //   进程**出生就带一只空帧**（实物：pid 7516 `22:33:56.770 app 启动` 之后 9 分钟里
+            //   没有任何 `OnLaunched` 形状的行）。逐字取证与撤账在 Docs/63 §1.2c 第 4/5 条、§六 1c/1d。
+            //   ★ 只在外壳还没建时补（`Content == null`）—— 已经活着时再调会把当前内容树替换掉。
+            //   ★ VpnForeground 仍在前面：那一支插件侧是同步等在 Complete 上的，不能被这段抢走。
             try
             {
                 if (Windows.UI.Xaml.Window.Current?.Content == null)
                 {
-                    RollingLog.Info("protocol", "外壳未建，补调 OnLaunched(null) 创建 UI");
+                    // 消息原文保持 1.0.57 起那一句（装机的判据行是机器契约），只在后面补 kind
+                    //   —— 这样"哪一类激活触发了补建"这一格第一次变得可读。
+                    RollingLog.Info("protocol",
+                        $"外壳未建，补调 OnLaunched(null) 创建 UI kind={activated.Kind}");
                     OnLaunched(null!);
                 }
             }
@@ -388,6 +464,40 @@ namespace ClashUWP
             {
                 RollingLog.Warn("protocol", $"补建外壳失败: {ex.GetType().Name}: {ex.Message}");
             }
+
+            // ★★【1.0.141 · Docs/84】`ActivationKind.ToastNotification` 这一支以前是**空接**的。
+            //   【官方口径】"当用户单击您的通知……`OnActivated` 方法将被调用，并传入一个
+            //   `ToastNotificationActivatedEventArgs` 对象" —— 我们既接了 override 又自订了 hook，
+            //   但下面那句 `Kind != Protocol` 把它整条吞掉。
+            //   【本包里现在就有活样本】`StatusToast.GuideXml()` 写的是裸 `<toast>`，
+            //   既没 `launch` 也没 `activationType` ⇒ 按默认就是 `foreground`
+            //   ⇒ 引导那条通知的正文点击回来时 Kind=ToastNotification，正是这一支。
+            //   ★ 这一支<b>故意留着</b>当本改动的可测路径（改成 protocol 就没现成的样本了）。
+            //   ★【装机后订正】那条通知是<see cref="StatusToast"/> 的<b>会话内</b>补发逻辑发的
+            //     （`ClashVpnPlugin.cs:1275` → `StatusToast.Start` → 划掉后发引导），
+            //     所以"点一次就能验"要一次<b>活会话</b> ⇒ 碰隧道 ⇒ 动手前要用户点头，<b>不是零网络</b>。
+            if (activated.Kind == ActivationKind.ToastNotification)
+            {
+                HandleToastActivation(activated);
+                return;
+            }
+
+            if (activated.Kind != ActivationKind.Protocol)
+            {
+                // ★ 走到这里外壳已经在上面补过了 ⇒ 这一行现在只代表"动作不认识"，
+                //   <b>不再</b>等于"给你一只空窗口"。（旧日志里这行零次出现，见 §1.2c 第 5 条②）
+                RollingLog.Info("protocol", "非协议激活，忽略");
+                return;
+            }
+
+            // ★★【1.0.57】协议<b>冷启动</b>时 OnLaunched 不会被调用，而 Reactor 的窗口
+            //   只在 OnLaunched 里建 ⇒ UI 白屏（1.0.57 实测：URL 解析成功了，
+            //   但 Window 内容树是空的，用户根本看不到输入框）。
+            //   ⇒ 补建那一段 1.0.141 起<b>提到了 kind 判断之前</b>（对本支的效果完全等价：
+            //     协议激活照样会在解析之前拿到外壳），逐字理由见上面那段注释。
+            //   【反编译】ReactorApplication.OnLaunched <b>完全不读 args</b>
+            //     （它只做 BootstrapWinUi2 + 建 ReactorHost + Window.Current.Activate），
+            //     所以传 null! 是安全的。
 
             // ★★ AOT 下 args 投影成 WinRT.IInspectable（上面那行实测），
             //   与 1.0.44 修 AppService.TriggerDetails 时<b>完全同一个坑</b>
@@ -463,6 +573,173 @@ namespace ClashUWP
             // ★ 进程级暂存：UI 挂载后取走。用 Volatile 写，UI 侧用 Volatile 读 ——
             //   协议激活可能跑在与组件渲染不同的时机（甚至首次渲染之前）。
             System.Threading.Volatile.Write(ref PendingSubscriptionUrl, r.Url);
+        }
+
+        /// <summary>
+        /// ★【1.0.138 · Docs/76 §三.10】插件侧 <c>VpnChannel.ActivateForeground</c> 的落点。
+        ///
+        /// 【为什么必须回执】插件那一侧的调用是同步的：它要等这里的
+        ///   <c>ActivationOperation.Complete(result)</c> 才返回。不回执 ⇒ 插件线程一直挂着
+        ///   （条文：前台期间 Connect 超时暂停、约 10 分钟后取消）⇒ 所以<b>拿到 args 之后
+        ///   无论成败都尽量 Complete 一次</b>。
+        /// 【键名同源】SharedContext 的键与回执的键都在 <see cref="ForegroundActivation"/>，
+        ///   插件侧写的就是这一份，不在这里再抄一遍字面量。
+        /// 【AOT】与 1.0.44 / 1.0.56 那两个坑同形：声明为 object 的属性在 AOT 下退化成
+        ///   WinRT.IInspectable ⇒ 照抄"先 as、再 As&lt;T&gt;()"的两段式；
+        ///   As 那一段本身就是让 as 成立、不被修剪的锚点（删掉它 as 会退回 IInspectable）。
+        /// </summary>
+        private void HandleForegroundActivation(IActivatedEventArgs activated)
+        {
+            // 冷启动不走 OnLaunched（Reactor 只在 OnLaunched 里建窗口）⇒ 与协议冷启动
+            // 同一个白屏形状。ActivateMainWindow 已经带"窗口为空就补建外壳"那一段。
+            ActivateMainWindow();
+
+            Windows.Networking.Vpn.VpnForegroundActivatedEventArgs? fg =
+                activated as Windows.Networking.Vpn.VpnForegroundActivatedEventArgs;
+            string path = "as";
+            if (fg is null)
+            {
+                try
+                {
+                    fg = global::WinRT.CastExtensions.As<
+                        Windows.Networking.Vpn.VpnForegroundActivatedEventArgs>(activated);
+                    path = "As<T>";
+                }
+                catch (Exception ex)
+                {
+                    // 到这一支就<b>没有</b>回执可交了：插件侧只能等平台约 10 分钟后取消。
+                    // 所以这里不是"忽略"，必须 Warn —— 这是唯一可查的线索。
+                    RollingLog.Warn("foreground",
+                        "投影 VpnForegroundActivatedEventArgs 失败（插件侧将等到超时）: " +
+                        $"{ex.GetType().Name}: {ex.Message}");
+                    return;
+                }
+            }
+            if (fg is null)
+            {
+                RollingLog.Warn("foreground", "投影 VpnForegroundActivatedEventArgs 得到 null（插件侧将等到超时）");
+                return;
+            }
+
+            string stage = "", reason = "";
+            try
+            {
+                ValueSet? ctx = fg.SharedContext;
+                if (ctx is not null)
+                {
+                    stage = ctx.TryGetValue(ForegroundActivation.ContextStage, out object? v)
+                        ? v as string ?? "" : "";
+                    reason = ctx.TryGetValue(ForegroundActivation.ContextReason, out object? r)
+                        ? r as string ?? "" : "";
+                }
+            }
+            catch (Exception ex)
+            {
+                RollingLog.Warn("foreground", $"读 SharedContext 失败: {ex.GetType().Name}: {ex.Message}");
+            }
+
+            RollingLog.Info("foreground",
+                $"VpnForeground 激活 path={path} profile=\"{fg.ProfileName}\" " +
+                $"stage={stage} reason={reason} appPid={Environment.ProcessId}");
+
+            // 回执 = 插件侧 ActivateForeground 的返回值。本仓不用它传凭据，
+            // 只回一个"人已经被叫出来了"，让插件那一边记一行确定的结论而不是等到超时。
+            try
+            {
+                fg.ActivationOperation.Complete(new ValueSet
+                {
+                    [ForegroundActivation.ReplyAck] = ForegroundActivation.AckOk,
+                });
+                RollingLog.Info("foreground", "已回执 ack=1");
+            }
+            catch (Exception ex)
+            {
+                RollingLog.Warn("foreground",
+                    $"回执 Complete 抛 {ex.GetType().Name}: {ex.Message}（插件侧将等到超时）");
+            }
+        }
+
+        /// <summary>
+        /// ★★【1.0.141 · Docs/84】<c>ActivationKind.ToastNotification</c> 的落点 —— 官方口径：
+        ///   "当用户单击您的通知时，系统会调用 <c>OnActivated</c> 方法，并传入一个
+        ///   <c>ToastNotificationActivatedEventArgs</c> 对象"。
+        ///
+        /// 【这一支为什么是空接的】它<b>本来有</b>：<c>1.0.81</c>（提交 <c>806e715</c>）在
+        ///   <c>OnActivated</c> 开头写过 <c>args is ToastNotificationActivatedEventArgs</c> 一支，
+        ///   识别 <c>action=viewMainWindow</c> / <c>action=disconnect</c>；<c>1.0.122</c>
+        ///   （提交 <c>6743f7c</c>）把通知改走协议激活时<b>整段删掉了</b>，此后这条 kind 就撞上
+        ///   <c>Kind != Protocol</c> 那句"非协议激活，忽略"。
+        ///   ⇒ 本包里现在就还有活样本会走到这里：<see cref="StatusToast"/> 的
+        ///   <c>GuideXml()</c> 是裸 <c>&lt;toast&gt;</c>（既没 <c>launch</c> 也没 <c>activationType</c>
+        ///   ⇒ 按 schema 默认走 foreground），正文点击回来的 Kind 就是 ToastNotification。
+        ///   ★ 那条通知<b>故意不改</b>成 protocol —— 留着当本次改动的可测样本。
+        ///     【★★ 装机后订正，别再当成零网络】它是 <see cref="StatusToast"/> 在<b>活会话里</b>
+        ///     才发得出的（`ClashVpnPlugin.cs:1275` → `StatusToast.Start`，用户划掉状态通知后发引导）
+        ///     ⇒ 点它验这一支需要一次真会话 = 碰整机网络 ⇒ 要用户明确点头。
+        ///
+        /// 【本支只做一件事：把人带回前台】正文点击的全部意义就是"唤起前台 UI"，
+        ///   外壳已由 <see cref="HandleActivation"/> 在 kind 判断之前补过，这里再 <see cref="ActivateMainWindow"/>
+        ///   覆盖"窗口已经活着"那一格。<b>不执行任何有网络后果的动作。</b>
+        /// 【★★ 旧通知的断开按钮一律拒绝】<c>1.0.81~1.0.121</c> 那批通知还留在通知中心里时，
+        ///   它们的按钮是 <c>activationType='foreground' arguments='action=disconnect'</c> ——
+        ///   这条路<b>没有 nonce</b>，而 nonce 闸门（<see cref="DisconnectFromActivationAsync"/>）
+        ///   的默认是"不放行"。旧串只能被记一行 Warn，不能因为"它来自我们自己"就绕过闸门。
+        /// 【AOT】与 1.0.44 / 1.0.56 / 1.0.138 同形：先 <c>as</c>、再 <c>As&lt;T&gt;()</c> 兜底，
+        ///   兜底那个调用点本身就是让 <c>as</c> 不被修剪的锚点 ⇒ 两段都要留，并记 <c>path=</c>。
+        ///   ★ 与旧代码的实质区别：1.0.81 那支只写 <c>is</c>，AOT 下 <c>args</c> 退化成
+        ///   <c>WinRT.IInspectable</c> 时<b>整支静默失效</b> —— 这正好是 §六 1b 那一行从未出现过的
+        ///   一个候选解释，本轮把它接上，判据行留在那里等实物。
+        /// </summary>
+        private void HandleToastActivation(IActivatedEventArgs activated)
+        {
+            Windows.ApplicationModel.Activation.ToastNotificationActivatedEventArgs? toast =
+                activated as Windows.ApplicationModel.Activation.ToastNotificationActivatedEventArgs;
+            string path = "as";
+            if (toast is null)
+            {
+                try
+                {
+                    toast = global::WinRT.CastExtensions.As<
+                        Windows.ApplicationModel.Activation.ToastNotificationActivatedEventArgs>(activated);
+                    path = "As<T>";
+                }
+                catch (Exception ex)
+                {
+                    // 投影断了也要带回前台：这条分发递来的一定是一次"用户点了通知"，
+                    //   而外壳已经在 kind 判断之前补过 ⇒ 这里只剩"没有参数可读"，动作照做。
+                    RollingLog.Warn("toast",
+                        $"投影 ToastNotificationActivatedEventArgs 失败（只带回前台）: {ex.GetType().Name}: {ex.Message}");
+                    ActivateMainWindow();
+                    return;
+                }
+            }
+            if (toast is null)
+            {
+                RollingLog.Warn("toast", "投影 ToastNotificationActivatedEventArgs 得到 null（只带回前台）");
+                ActivateMainWindow();
+                return;
+            }
+
+            // 属性名是单数 Argument（UWP 的 ToastNotificationActivatedEventArgs），别写成 arguments。
+            string argument = toast.Argument ?? "";
+            RollingLog.Info("toast", $"Toast 激活 path={path} argument={argument}");
+
+            // 与协议那条同一个闸：热激活时 OnActivated override 与自订 hook 各喂一遍。
+            //   加 "toast:" 前缀避免和 URI 撞键（正文点击的 argument 常是空串）。
+            if (IsSecondDelivery("toast:" + argument))
+            {
+                RollingLog.Info("toast", "同一次激活的第二次到达，跳过");
+                return;
+            }
+
+            ActivateMainWindow();
+
+            if (argument.Contains("action=disconnect", StringComparison.Ordinal))
+            {
+                RollingLog.Warn("toast",
+                    "旧版通知按钮 action=disconnect 落在 foreground 这条路：无 nonce，拒绝执行断开");
+                return;
+            }
         }
 
         /// <summary>
