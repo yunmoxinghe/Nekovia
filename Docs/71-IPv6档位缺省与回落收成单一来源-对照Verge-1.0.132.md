@@ -20,6 +20,9 @@
    两个读者只剩这一个入口；越界/认不出不再压成 `0`，改为压成 `Ipv6ArmDefault` 并记 `channel=settings` 警告。
 4. **官方那条"每轮钉回权威值"（capture/enforce）本批不做**，只记账（§五）。
    我们现在已经是"每轮现读文件 + 改档要重连"，缺的是"外来写入挪走时出声"，不是"每轮钉回"。
+   ★【1.0.135 订正】这格后来还是做了整套（`ConfigAuthority` / `AuthorityPlan`，见 §五.1 的后续），
+   本批当时的判读"缺的只是出声那一半"只对**档位**成立；对 `dns-config.txt` 不成立 ——
+   那一路的覆盖在行内订阅上曾整份跳过（Docs/73 §一.6），要靠表才能对齐。
 5. 订正 Docs/70 §一 那句「默认档真的生效」：**只对插件侧成立**，前台那份当时没读。
 
 **验证**：见 §六（离线 474 PASS / 0 FAIL、Debug+Release x64 各 0 警告 0 错误、装机实物）。
@@ -92,8 +95,20 @@
    我们这边 `ipv6` 档位不经过订阅改写（`KernelConfig.Transform` 按档位覆盖，档 0 不碰），
    等价效果已经有了；真正缺的"外来写入挪走要出声"本批以 `Warn` 形式补上，
    但没有把 ④ 的整套形状搬过来。做不到整套就明说没做整套。
+   ★【1.0.135 **已把整套搬过来**】这一条不再是"记账"：`ClashUWP/Vpn/ConfigAuthority.cs` 里
+   `AuthorityPlan.Capture`（= `capture`）+ `DiscardList`（= `overridden`）+ 两个写手按表落地
+   （= `enforce`）成文，对照的是 Verge `src-tauri/src/enhance/mod.rs`（现读 main：`:339 capture`、
+   `:348 enforce`、`:379 overridden`、`:404 discarded_note`、`:427 notify_discarded_keys`、
+   `:445 snapshot_control_plane`、`:457 enforce_control_plane`）。
+   ★ 两格**有意没抄**（删掉快照里没有的控制面键、丢弃通知去重）与第三条结构差异
+   （Verge 逐步做差 vs 我们静态比一次）逐条写在 **Docs/74 §五**。
 2. **`SettingsParse.Int` 的其余把手**（`EncapReturn`/`SessionReset`/`NetFollow`…）仍是"回落值写在调用点"，
    本批只收 `ipv6` 这一条，因为它已经实测分叉过一次。其余在 Docs/09 审计清单里另算。
+   ★【1.0.133 已兑现】那一句"另算"被当成本批的收尾交掉了 —— 同一形状的缺陷还剩 22 格，
+   现已全部收进单一来源（20 个 `Default*` 常量 + `ResetToDefaults()` + 显式区间常量 + 三个取值器的
+   可选 `warnChannel`），并把"缺键不出声、我们改了你的值才出声"写成规则钉进夹具。
+   台账与教训见 **Docs/72**；★【1.0.135 订正】本条留下的"整套 `capture/enforce` 不做"
+   **已被 Docs/74 兑现**（§五.1 里也标了后续），不再成立。
 
 ---
 
@@ -144,6 +159,14 @@
 **诚实边界**：越界值（`ipv6=3`）回落默认档 + 出声这条**只有夹具钉住，本批没上机**——
 往 `settings.txt` 追加越界行要在真拨号窗口里验才有一手意义，而那条键会改动用户现存的把手文件，
 本批没有拿到那次窗口的授权，故不写。
+
+★【1.0.133.1 回填订正】"必须拨号才有一手意义"这句是错的判断：`AppSettings.LoadAsync` 在**前台启动装配**里
+就调 `LocalSettings.ParseIpv6Arm(map)`，所以越界出声根本不需要会话。2026-10-28 21:51:15 实物
+（`settings.txt` 追加 `ipv6=7`、`Status=Ok` 的 1.0.133.1）：
+`app W settings ipv6 值不在 0..2，回落默认档 2：「7」` + 同轮读数 `… ipv6=2` ⇒ **缺省、回落、出声三条一起上机成立**。
+★ 那行走的是 `settings` 通道而不是 `appsettings`（因为它住在插件侧那个函数里），取证按通道别按文件。
+测完 `settings.txt` 已逐字还原（md5 与备份一致、`ipv6` 键仍为 0 条）。
+仍未上机的是**插件进程里** `LocalSettings.Load()` 那一路的出声（只有 Connect 才跑）。细则见 Docs/72 §七。
 
 ---
 

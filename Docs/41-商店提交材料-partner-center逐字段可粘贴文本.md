@@ -165,10 +165,12 @@ ClashUWP 是一个运行在 Windows 上的 Clash / mihomo 协议客户端。它�
 4) 想排查问题就点"诊断内核"，或在"设置 → 网络和 Internet → VPN"里看系统侧的条目。
 
 【数据与隐私】
-本应用不收集、不上传任何个人信息，没有账号体系、没有统计埋点、没有广告 SDK。
-你的订阅 URL、选中的节点、内核配置与运行日志都只保存在本应用包内的私有目录（LocalState）里，
-只有你自己和这个应用能读到。网络请求只会发往你自己订阅里声明的服务器。
-卸载应用会连带删除这些本地数据。
+本应用不向开发者上传任何数据：没有账号体系、没有统计埋点、没有广告 SDK，源码公开可查。
+你的订阅 URL、选中的节点、内核配置与运行日志只保存在应用包内的私有目录（LocalState）里，
+卸载即删除。网络请求只会发往这几类目标：1) 你粘贴的订阅 URL 自己的宿主；2) 你订阅里声明的
+服务器；3) 少量不含任何身份信息的连通性探测（对公共 DNS 服务与一个域名做 TCP 握手，用来判断
+隧道是否失效）；4) 内核默认使用的 DoH 解析器与一个只返回状态码的测速地址（都可在配置里替换）。
+完整清单见隐私政策（地址填在提交的指定区域，不在这里重复）。
 
 【系统要求与已知限制】
 · 仅支持 x64 设备（内核的桥接库目前只出了 x64），暂不支持 arm64 设备。
@@ -342,6 +344,7 @@ clash:// 协议带入订阅链接
 先确认账号是否**已经**有豁免：随便打一个带 `AppListEntry="none"` 次级入口的包（我们现成的 1.0.106 就是），
 走 Partner Center 的包验证。**通过 = 已有豁免，本节作废**；报"headless / 无权创建无头应用"字样 = 提交 9.2 的工单。
 （我这边 0 样本，不知道我们账号有没有；这一步只能在你已登录的会话里做。）
+   ★【2026-11-05 补】通道与范围口径已改：一手样本写的是**先发邮件 `storeops@microsoft.com` 带 Store ID，豁免在上传前打到产品上**，工单是退路 ⇒ 见 §十。本节那步自查的取舍（要不要先吃一次被拒换两个读数）挪到 §10.2。
 
 ### 9.2 工单正文（英文，直接粘）
 
@@ -388,3 +391,297 @@ clash:// 协议带入订阅链接
 - **没有一手的部分**（照 §八 的老规矩明写）：工单该选哪个类目、多久答复、个人开发者能否拿到 —— 我一次都没走过，
   进到 Help + support 之后**以页面实际类目为准**，别照抄任何别人猜的类目名。
 - 9.1 那步没做（要你的登录会话），所以本节既不是"必须提交"也不是"不必提交"，是一张等你按下按钮的表。
+
+## 十、HeadlessAppBypass 邮件版（primary 通道，2026-11-05 增）
+
+§9.2/§9.3 那张工单 2026-10-23 提交（`2610230060002631`，Open）到今天第 13 天无回音。本轮取证改了两件事（证据在 [Docs/47 §四 T18/T19/T20](47-唯一数据源-清单与进程实例模型-多实例与无头口径.md)、§十一）：
+
+1. **通道有主次**：一手样本给的是先发邮件到 `storeops@microsoft.com`（NanaZip 作者本人走通过、confy 把它列为 primary），工单是约两周无回音之后的退路 ⇒ **本节的邮件和 §9.2 的工单并行，不撤工单**。
+2. **打标范围是产品，不是账号**：一手报错写 "associated to **this app**"、批准回信写 "for the requested **product**"、申请时要给的就是 12 字符 Store ID。§9.2 工单标题里的 "account permission" 比对方能给的口径宽，邮件正文按产品写。
+3. **时序**：豁免要**在上传包之前**打到产品上（T18 原话，作者自己限定 as of December 2021）⇒ 上传一次被拒的包不是前置条件，但也别把它当"免费的自查"，见下面 §10.2。
+4. ⚠️ `partnerops@microsoft.com` 是历史无应答的死地址（T19 点名），别投。官方文档里 `storeops@microsoft.com` 只出现在 OEM 预装包咨询页，这条豁免用途**没有任何官方页面背书**，只有账号自述 ⇒ 按"通道可能已变"来用，不回音就退回 §9.2 工单加催。
+
+### 10.1 邮件正文（英文，直接粘；storeops 是全球信箱，用英文）
+
+收件人：`storeops@microsoft.com`
+主题：`HeadlessAppBypass waiver request for product 9NV6BMCQ21G1 (ClashUWP)`
+
+> Store ID (12-character app ID): **9NV6BMCQ21G1**
+> Product: ClashUWP — Windows UWP/MSIX app, x64, free.
+> Package/Identity/Name: `8B8CC4F4.ClashUWP`
+> Package/Identity/Publisher: `CN=A19C62A9-1AA6-44AB-9F57-2DE6C380D9C9`
+> Package Family Name: `8B8CC4F4.ClashUWP_4tjvwvefxrz66`
+> Publisher display name: 云漠星
+> Package version we will submit once the waiver is enabled: `1.0.144.2`
+>
+> Request: please enable the **HeadlessAppBypass** waiver for this product **before we upload the package**.
+>
+> What we need it for: our package manifest has two `<Application>` entries.
+>
+> - `<Application Id="App">` — the primary entry. It is visible in the Start menu, launches normally and carries the
+>   entire user experience. Store policies 10.3, 10.4.2 and 10.4.3 are satisfied by this entry; reviewers can test the
+>   product through it.
+> - `<Application Id="VpnHost">` — a **secondary** entry that we want to hide with `AppListEntry="none"`. It is not a
+>   user-launchable application. It exists only as the activation host for `windows.backgroundTasks` /
+>   `<uap:Task Type="vpnClient" />`, i.e. our VPN protocol plugin, which by design has no UI. Giving it a Start-menu
+>   entry would only add a dead tile.
+>
+> This is the shape Microsoft's own VPN plugin sample ships: `microsoft/UwpVpnPluginSample`,
+> `CSharp/TestVpnPluginApp/Package.appxmanifest` — its second `<Application Id="Plugin">` also carries
+> `AppListEntry="none"` and hosts the `vpnClient` task, with the comment "vital to keep them running in two separate
+> processes, so if one is closed, it won't terminate the other". Keeping the plugin host in its own entry is required
+> for correct behaviour: when the `vpnClient` task is hosted on the primary entry, closing the app window tears the VPN
+> tunnel down for about two seconds.
+>
+> We are not shipping a headless product — the package has a visible, launchable UI. We are only hiding the secondary
+> entry. Locally, `Add-AppxPackage` registers this manifest without any problem, so this is a Store-side waiver request
+> only.
+>
+> A Partner Center support ticket is already open for the same request: **2610230060002631** (created 2026-10-23,
+> "App Management"). Replies there go to yunmoxinghe@outlook.com. Please feel free to consolidate the two.
+>
+> If the waiver is not available for this product, please tell us the supported alternative. Our fallback is to drop
+> `AppListEntry` and ship a Start-menu item named "ClashUWP VPN 插件宿主" that does nothing when clicked, which we
+> believe is worse for users.
+
+### 10.2 要不要先上传一次做自查（§9.1 那步）
+
+§9.1 那个"先打一个带 `none` 的包看产品有没有豁免"的自查仍然有效，但按 T18 的时序，**预期结果是吃一次包验收拒绝**，拿到的是"这账号/产品有没有豁免 + 回显原文"两个此前 0 样本的读数。取舍归你：
+
+- 想省一次被拒：先发 §10.1 邮件，等回信（成功标志是那句 "We have enabled the HeadlessAppBypass waiver for the requested product"），再上传臂 C 的包。
+- 想立刻确定：直接上传 1.0.144.2（或任一 `1.0.x` 臂 C 包）。被拒不消耗商品，也不影响 §10.1 的申请；被拒的原文正好是要贴在工单/邮件里的那段。
+- ⚠️ 我没做也做不了这一步：要你的 Partner Center 登录会话，我不碰你的账户页。Docs/42 记过"上传包的内层版本会被陈旧清单钉死"那一类回显，与本节是两件事，别混。
+
+### 10.3 本节的可复核性
+
+- T18 原文取法、T19/T20 的仓库与文件路径、逐字引文都在 [Docs/47 §四](47-唯一数据源-清单与进程实例模型-多实例与无头口径.md) 与 §十一。
+- **本节一手的部分**：身份五项（Store ID / Name / Publisher / PFN / PublisherDisplayName）已由你贴的 Partner Center「查看产品标识」页与 `ClashUWP/Package.appxmanifest:45-56` 逐字对上；`VpnHost` 与 `AppListEntry="none"` 的位置现读于同一文件 `:239`/`:248`。
+- **仍非一手的部分**：`storeops@microsoft.com` 在 2026 年是否仍受理、多久回、个人开发者拿不拿得到 —— 全部是别人账号的自述，我们自己 0 回音样本；工单类别（§9.2 用的 App Management）与 T19 推荐的 Account Management 不一致，**以页面实际类目为准**。
+
+## 十一、reportapp@microsoft.com 回表（2026-11-05 当天有回音，★ 目前唯一一条我们自己走通的通道）
+
+事实订正两条，都推翻了本篇此前的判断：
+
+1. **`reportapp@microsoft.com` 不是"被拒之后的申诉口"，是 HeadlessAppBypass 的正口。**我们 2026-11-05 11:03 发出、当天就收到《Store Certification Team》的九项表单，**没有任何一次被拒记录**作前置 ⇒ §十 那句"storeops 是 primary"是按别人的自述排的序，我们自己的实测次序相反。
+2. **表单卡的是材料，不是形状。**它要的是：隐私政策 **URL**（必填）+ 开发者网站或支持联系方式（至少一项）+ "政策与联系方式已写进提交"的确认 + 三段"为什么要无头 / 为什么对用户必要 / 后台到底干什么"。发出时前三项我们都缺 ⇒ 本节按现状补齐。
+
+### 11.1 补上的材料
+
+- **隐私政策已成文并托管**：[Docs/PrivacyPolicy.md](PrivacyPolicy.md)，推到公开仓库后 URL =
+  `https://github.com/yunmoxinghe/ClashUWP/blob/main/Docs/PrivacyPolicy.md`。
+  ★ 这一版**订正了旧口径**：Docs/42 §3.2 贴进"文本"框那 993 字写的是"网络请求只可能到达订阅宿主与订阅声明的代理服务器两类目标"—— 现读代码不成立，还漏了三类：连通性/健康探针（`HealthMonitor.cs:380-383`、`PhysicalNetworkProbe.cs:59-62`、`GracefulTeardown.cs:350-352`：223.5.5.5 / 119.29.29.29 / 114.114.114.114 / 223.6.6.6 / 119.28.28.28 / 8.8.8.8 / 1.1.1.1 / www.baidu.com 的 TCP 握手）、内核默认下发的 DoH 解析器（`KernelConfig.cs:264-265`：doh.pub、dns.alidns.com、223.5.5.5、223.6.6.6）、分组测速 URL（`MihomoController.cs:752`/`:1053`：`http://www.gstatic.com/generate_204`）。新版逐条列出并明写"这些都不是开发者运营的"，另加一张"谁能看到什么"表。
+- **支持联系方式**：`yunmoxinghe@outlook.com`（2026-11-05 定）。Developer Website 用仓库 `https://github.com/yunmoxinghe/ClashUWP`（公开，源码可核 §11.2 第 9 项里那些"零遥测"的说法）。
+
+### 11.2 回信正文（英文，直接粘；收件人保持原线程 reportapp@microsoft.com）
+
+主题沿用原线程：`RE: [EXTERNAL] HeadlessAppBypass waiver request for product 9NV6BMCQ21G1 (ClashUWP)`。
+
+> Thank you for the fast reply. Here are the nine items.
+>
+> **1. App name:** ClashUWP
+> **2. Store ID:** 9NV6BMCQ21G1
+> **3. Privacy Policy URL:** https://github.com/yunmoxinghe/ClashUWP/blob/main/Docs/PrivacyPolicy.md
+> (The English half is the second section of the same page; plain-text version:
+> https://raw.githubusercontent.com/yunmoxinghe/ClashUWP/main/Docs/PrivacyPolicy.md )
+> **4. Developer Website:** https://github.com/yunmoxinghe/ClashUWP — the public source repository of this app. I do
+> not run a separate marketing site; the repository is what a reviewer or user would read in order to verify the claims
+> below.
+> **5. Support Contact:** yunmoxinghe@outlook.com
+> **6. Confirmation that the Privacy Policy URL and the Developer Website / Support Contact are included in the product
+> submission:** Confirmed. On the Partner Center submission for this product, the Properties page now uses the
+> **privacy policy URL** option with the link in item 3, and the Store listing's support info carries the contact in
+> item 5 and the link in item 4. (An earlier draft of this product used the free-text privacy-policy option instead of
+> a URL; that text has been replaced by the hosted page above.)
+>
+> **7. Why does your app require to work this way with headless execution, and how are you using it?**
+>
+> Our manifest contains two `<Application>` entries, and only the **secondary** one is hidden.
+>
+> - `<Application Id="App">` is the primary entry: visible in the Start menu, launches normally, and carries the entire
+>   user interface. Everything a reviewer or a user can do with ClashUWP is done through it, so Store policies 10.3,
+>   10.4.2 and 10.4.3 are satisfied by this entry alone.
+> - `<Application Id="VpnHost">` exists solely as the activation host for the platform extensibility point
+>   `windows.backgroundTasks` / `<uap:Task Type="vpnClient" />`, i.e. our VPN protocol plugin. It has no UI, contains no
+>   user-facing command, and cannot meaningfully be launched — a Start-menu tile for it would be a dead tile, which is
+>   the only reason we ask for `AppListEntry="none"`.
+>
+> How it is used: when the user turns the VPN on, Windows activates the `vpnClient` task inside that entry's process.
+> The plugin then runs the data plane — routing, DNS handling, and forwarding through the proxy servers defined by the
+> user's own subscription — for the duration of the session the user started. When the user disconnects, from our UI or
+> from Windows Settings, the session and the task end.
+>
+> Why it must be a separate entry rather than hosted on the primary one: with the `vpnClient` task declared on the
+> primary entry, closing the app window tore the tunnel down after roughly two seconds, because the host process is
+> terminated together with the UI. That is a real defect, not a preference — the user believes they are behind a VPN
+> while their traffic has already fallen back to the clear network. Microsoft's own sample documents the same
+> conclusion: `microsoft/UwpVpnPluginSample`, `CSharp/TestVpnPluginApp/Package.appxmanifest`, whose second
+> `<Application Id="Plugin">` likewise carries `AppListEntry="none"` and hosts the `vpnClient` task, with the comment
+> "vital to keep them running in two separate processes, so if one is closed, it won't terminate the other".
+> So we are not asking to ship a headless product; we are asking to hide one manifest entry that the VPN platform itself
+> requires.
+>
+> **8. We would also like to understand why this is essential for users since it bypasses Store controls meant to
+> empower and inform users?**
+>
+> The control at stake is "every application in the package shows up as a launchable tile". In our case that control
+> buys the user nothing and actively misleads them: a second tile labelled "ClashUWP VPN plugin host" that does nothing
+> when clicked looks like a broken app, and most users would read it as two apps.
+>
+> What the user keeps regardless of the waiver:
+> - the tunnel stays alive while the window is closed, which is what a VPN is for — the alternative is that their
+>   traffic silently becomes unprotected;
+> - the connection state is visible in Windows Settings > Network & internet > VPN, which is the OS's own surface for
+>   this plugin class, plus a live status notification from our app that carries a disconnect action;
+> - a privacy policy (item 3) that states in plain language what the background component is, when it runs, and what it
+>   sends where;
+> - the restricted capability `networkingVpnProvider` is declared and justified in the submission, so the platform's own
+>   review still sees exactly which entry point is being used.
+>
+> Nothing about informing or empowering the user is lost by hiding a non-launchable host; the only thing lost is a dead
+> tile. Our fallback if the waiver is unavailable is to remove `AppListEntry="none"` and ship that dead tile, which we
+> consider the worse outcome for users — that is why we are asking first.
+>
+> **9. What does the background app do and how are you limiting it to only what's necessary to protect user safety and
+> privacy?**
+>
+> What it does: only the `vpnClient` protocol plugin — routing, DNS handling, and forwarding of the traffic the tunnel
+> captures, according to the rules in the user's own subscription.
+>
+> How it is limited:
+> - **One background task, one trigger.** `<uap:Task Type="vpnClient" />` is the only task declared in the manifest.
+>   There is no time-triggered, maintenance, push or background-execution task and no startup-task registration. The
+>   hidden entry is activated by the VPN platform, and only for a session the user started.
+> - **Least privilege.** The package declares `internetClient`, `internetClientServer`, `privateNetworkClientServer` and
+>   the restricted capability `networkingVpnProvider`. It does **not** declare `runFullTrust` or `broadFileSystemAccess`,
+>   and has no `packagesManagement` or `appDiagnostics` access.
+> - **No data leaves toward us.** Zero telemetry, no analytics/ads/crash SDK, and no code path that contacts a developer
+>   server — the source is public precisely so this claim can be checked. Everything the app stores (subscription URLs
+>   and the configurations they deliver, settings, and local rolling logs) stays in the package's own `LocalState` folder
+>   and is removed on uninstall; there is no server-side record for us to hold or to delete.
+> - **Bounded outbound destinations.** Requests can only reach: the host of the subscription URL the user typed; the
+>   proxy servers the user's subscription declares; a small set of connectivity probes that are bare TCP handshakes with
+>   no payload and no identifying information (the public resolvers 223.5.5.5, 119.29.29.29, 114.114.114.114, 223.6.6.6,
+>   119.28.28.28, 8.8.8.8, 1.1.1.1 and www.baidu.com), used solely to decide whether to redial or to tear down;
+>   DNS-over-HTTPS resolvers (doh.pub, dns.alidns.com, 223.5.5.5, 223.6.6.6), which carry the domain names being
+>   resolved and which the user can replace; and one status-code-only latency-test URL
+>   (`http://www.gstatic.com/generate_204`) issued through the user's own nodes. All of these are enumerated in the
+>   privacy policy, together with a table of who can see what at each step.
+> - **The local control plane stays local.** The embedded kernel's REST controller binds to `127.0.0.1` only, so the
+>   tunnel is not exposed to the LAN or the internet.
+> - **User-visible and user-stoppable.** Connection status is surfaced in the app and in a notification with a
+>   disconnect action, and the session can be stopped from Windows Settings without opening the app.
+>
+> Two housekeeping notes:
+> - A Partner Center support ticket for the same request is still open: **2610230060002631** (created 2026-10-23,
+>   category App Management). Please consolidate it with this thread if that is easier.
+> - Per the guidance we have seen, the waiver has to be enabled on the product **before** the package containing the
+>   hidden entry is uploaded, so we are holding the upload until you confirm.
+>
+> yunmoxinghe@outlook.com
+
+### 11.3 按下发送之前必须真做完的三件事（否则第 6 项是假话）
+
+1. **推送政策文件**：★ **2026-11-05 已完成** —— 提交 `5b620d4`（只含 `Docs/PrivacyPolicy.md` 一个文件），`origin/main` 已到该提交；`blob` 与 `raw` 两条 URL 匿名 `curl` 均 **200**，英文版在同一页内。⚠️ 本轮第一次 `git commit` 把索引里**先前已暂存**的 `ClashUWP/{Backend => Vpn}/ProcessLookupProbe.cs` 一起带了进去（裸 commit 提交的是索引），已 `git reset --soft HEAD~1` 撤回重做，改用 `git commit --only -- Docs/PrivacyPolicy.md`；那条 rename 现仍在暂存区未动。⇒ 教训：**工作区有大片在途改动时，提交新文件一律带 `--only <路径>`，并在 push 前看 `git show --stat`。** 政策 URL = `https://github.com/yunmoxinghe/ClashUWP/blob/main/Docs/PrivacyPolicy.md` 现在就是第 3 格能填的真链接。
+2. **隐私政策换分支**：★ **2026-11-05 实机订正点位** —— 那条带"是/否"单选和"网址"输入框的东西在**商店列表 → 隐私声明和自定义条款**这一页（截图实证：选了"是"之后"网址"变必填、红字"此项为必填项"），**不是**我先前说的"概览里的性质/属性行"；两处名字都像"属性"，我当时把它们合成一处了。Docs/42 §3.2 记的"当初贴 993 字文本"那一处若要一并核销，得另找它的入口，别默认这页填了 URL 那处就自动同步。
+   粘的值与九项表第 3 格**逐字一致**：`https://github.com/yunmoxinghe/ClashUWP/blob/main/Docs/PrivacyPolicy.md`（别带尾随空格；`raw.githubusercontent.com` 那条也通，但商店页是给人点开的，用 blob）。
+   ⚠️ 这一步改的是已进审核的材料 —— 当前那次认证还在审（Docs/42 §一），要不要现在改这一份、还是等结果，归你定。
+3. **支持信息填上**：★ **2026-11-05 点位定死（官方页 + 用户实机两路）** —— 用户已把"商店列表"整页翻完，**该页没有支持信息块**；官方 [为 MSIX 应用创建应用提交](https://learn.microsoft.com/zh-cn/windows/apps/publish/publish-your-app/msix/create-app-submission) 的"**属性页**"字段表逐字列出：类别（必需）／子类别（不是必需）／辅助类别（不是必需）／**隐私策略 URL**（"如果你的应用收集/传输个人信息，则需要"）／**网站**（不是必需）／**支持联系方式**（"如果您的产品在 Xbox 上可用，则为必需"）。⇒ 去顶部那个与"年龄分级/套餐/提交选项"并排的"**属性**"页签，找"网站"和"支持联系方式"两个框：网站 = `https://github.com/yunmoxinghe/ClashUWP`，支持联系方式 = `yunmoxinghe@outlook.com`（官方口径允许 URL 或邮箱二选一，电话留空；我们不上 Xbox 所以这条选填，但 §11.2 第 6 项要的就是它）。⚠️ 若属性页里另有一格"隐私策略 URL"，它与"商店列表 → 隐私声明和自定义条款"那格是**两个入口**，填同一条链接、别一处文本一处 URL。
+   ★ 同页 FAQ（[将应用提交到 Microsoft Store](https://learn.microsoft.com/zh-cn/windows/apps/publish/faq/submit-your-app)）逐字写着"**说明字段不支持可单击的链接**……要在应用提交的**指定区域**中包括 URL 和支持信息" ⇒ 描述正文里贴的那两条 URL 只是给人抄的纯文本，第 6 项"已写进提交"要靠上面这些指定区域；别拿描述当依据。
+   ⚠️ 官方两页正文我这轮**没能逐字打开**（本机 `curl` 到 learn.microsoft.com 报 schannel 握手失败 0x35，WebFetch 同站点亦失败 —— 与本仓 Docs 记过的"常驻 wintun 抢默认路由污染可达性"同形），上面引文来自搜索给出的官方页摘要；填之前以页面实际标签为准。
+   （先前记的"一览里的'联系人信息'"作废：现界面商店列表页无此块。另记一条实机排除：**"提交选项"这一页只有"受限功能"和"硬件模拟器"两块**，受限功能现读为已勾选并显示"符合（网络VPN提供程序）"，那是 §二 那道真门，与本节无关。）
+
+这三步都要你的登录会话，我不碰。做完再发 11.2，第 6 项才站得住。
+
+### 11.4 本节的可复核性
+
+- **一手**：九项表单原文、发出与收到回音的时间（2026-11-05 11:03 发、同日回）都在本线程邮件里；身份五项见 [Docs/47 §十一](47-唯一数据源-清单与进程实例模型-多实例与无头口径.md)；`VpnHost` / `AppListEntry="none"` / `vpnClient` 现读于 `ClashUWP/Package.appxmanifest:239`/`:248`/`:257`；探针与 DoH 端点逐条给到文件行号（§11.1）。
+- **非一手、别当承诺**：批不批、多久批、个人开发者能否拿到仍是 0 样本（回音 ≠ 批准）。第 7/8 项里"关窗 2 秒断流""臂 A / 臂 B 在注册期被拒 `0x80080204`"的表述来自 [Docs/53](53-关窗2秒断联-臂A臂B注册期被拒-臂C把插件宿主挪到第二个Application入口已修好-1.0.102实验-1.0.106修复.md)，是本机实测，不是官方结论。
+
+### 11.5 逐格可粘贴纯文本（★ 微软给的是九格表单，不是邮件正文；本节是把 §11.2 拆进格子里，去掉 markdown 装饰）
+
+1. App name
+
+```
+ClashUWP
+```
+
+2. Store ID
+
+```
+9NV6BMCQ21G1
+```
+
+3. Privacy Policy URL
+
+```
+https://github.com/yunmoxinghe/ClashUWP/blob/main/Docs/PrivacyPolicy.md
+```
+
+4. Developer Website (if any)
+
+```
+https://github.com/yunmoxinghe/ClashUWP
+```
+
+5. Support Contact (if any)
+
+```
+yunmoxinghe@outlook.com
+```
+
+6. Please confirm the provided Privacy Policy URL and Developer Website/Support Contact are included in the product submission
+
+```
+Confirmed. The Properties page of this submission now uses the "privacy policy URL" option with the link in item 3 (an earlier draft used the free-text option; that text has been replaced by the hosted page), and the Store listing's support info carries the contact in item 5 and the link in item 4.
+```
+
+⚠️ 这一格在 §11.3 那三步（推政策、属性页换 URL 分支、一览填支持信息）真做完之前不能填 Confirmed；没做完就填 `Will be entered in the submission before the package containing this entry is uploaded.`
+
+7. Why does your app require to work this way with headless execution and how you are using it?
+
+```
+Our manifest has two Application entries and only the secondary one is hidden.
+
+Application Id="App" is the primary entry: visible in the Start menu, launches normally, and carries the entire user interface, so Store policies 10.3, 10.4.2 and 10.4.3 are satisfied by this entry alone.
+
+Application Id="VpnHost" exists solely as the activation host for the platform extensibility point windows.backgroundTasks / <uap:Task Type="vpnClient" />, i.e. our VPN protocol plugin. It has no UI, contains no user-facing command, and cannot meaningfully be launched; a Start-menu tile for it would be a dead tile, which is the only reason we ask for AppListEntry="none".
+
+How it is used: when the user turns the VPN on, Windows activates the vpnClient task inside that entry's process. The plugin runs routing, DNS handling and forwarding through the proxy servers defined by the user's own subscription, for as long as the session the user started. When the user disconnects, from our app or from Windows Settings, the session and the task end.
+
+Why it must be a separate entry: with the vpnClient task declared on the primary entry, closing the app window tore the tunnel down after roughly two seconds, because the host process is terminated together with the UI. That is a defect, not a preference: the user believes they are behind a VPN while their traffic has already fallen back to the clear network. Microsoft's own sample documents the same conclusion: microsoft/UwpVpnPluginSample, CSharp/TestVpnPluginApp/Package.appxmanifest, whose second Application Id="Plugin" likewise carries AppListEntry="none" and hosts the vpnClient task, with the comment "vital to keep them running in two separate processes, so if one is closed, it won't terminate the other".
+
+We are not asking to ship a headless product; we are asking to hide one manifest entry that the VPN platform itself requires.
+```
+
+8. We would also like to understand why this is essential for users since it bypasses Store controls meant to empower and inform users?
+
+```
+The control at stake is "every application in the package shows up as a launchable tile". In our case that control buys the user nothing and actively misleads them: a second tile labelled "ClashUWP VPN plugin host" that does nothing when clicked looks like a broken app, and most users would read it as two apps.
+
+Everything that actually informs and empowers the user is kept:
+- the tunnel state is visible in Windows Settings > Network & internet > VPN, which is the operating system's own surface for this plugin class, plus a live status notification from our app that carries a disconnect action, so the session can be stopped without opening the app;
+- the restricted capability networkingVpnProvider is declared and justified in the submission, so the platform's review still sees exactly which entry point is being used;
+- the privacy policy in item 3 states in plain language what the background component is, when it runs, and what it sends where.
+
+Why the behaviour itself is essential: a VPN whose tunnel dies two seconds after the window closes silently exposes the user's traffic. That is a safety problem, not a convenience one.
+
+Our fallback if the waiver is unavailable is to remove AppListEntry="none" and ship that dead tile, which we consider the worse outcome for users. That is why we are asking first.
+```
+
+9. What does the background app do and how are you limiting it to only what's necessary to protect user safety and privacy?
+
+```
+What it does: only the vpnClient protocol plugin, i.e. routing, DNS handling and forwarding of the traffic the tunnel captures, according to the rules in the user's own subscription.
+
+How it is limited:
+- One background task, one trigger. <uap:Task Type="vpnClient" /> is the only task declared in the manifest. There is no time-triggered, maintenance, push or background-execution task and no startup-task registration. The hidden entry is activated by the VPN platform, and only for a session the user started.
+- Least privilege. The package declares internetClient, internetClientServer, privateNetworkClientServer and the restricted capability networkingVpnProvider. It does not declare runFullTrust or broadFileSystemAccess, and has no packagesManagement or appDiagnostics access.
+- No data leaves toward us. Zero telemetry, no analytics, advertising or crash SDK, and no code path that contacts a developer server; the source repository in item 4 is public precisely so this claim can be checked. Everything the app stores (subscription URLs and the configurations they deliver, settings, and local rolling logs) stays in the package's own LocalState folder and is removed on uninstall, so there is no server-side record for us to hold or delete.
+- Bounded outbound destinations. Requests can only reach: the host of the subscription URL the user typed; the proxy servers the user's subscription declares; a small set of connectivity probes that are bare TCP handshakes with no payload and no identifying information (223.5.5.5, 119.29.29.29, 114.114.114.114, 223.6.6.6, 119.28.28.28, 8.8.8.8, 1.1.1.1 and www.baidu.com), used solely to decide whether to redial or to tear down; DNS-over-HTTPS resolvers (doh.pub, dns.alidns.com, 223.5.5.5, 223.6.6.6), which carry the domain names being resolved and which the user can replace; and one status-code-only latency-test URL, http://www.gstatic.com/generate_204, issued through the user's own nodes. All of these are enumerated in the privacy policy, together with a table of who can see what at each step.
+- The local control plane stays local. The embedded kernel's REST controller binds to 127.0.0.1 only, so the tunnel is not exposed to the LAN or the internet.
+- User-visible and user-stoppable, as described in item 8.
+
+One limitation we cannot promise away: the subscription provider and the node operator are services the user chooses; their retention policies are disclosed in the privacy policy but are not ours to control.
+```
+
+表单若另有一栏自由留言/附件说明，补一句：`A Partner Center support ticket for the same request is open: 2610230060002631 (2026-10-23, App Management). Per the guidance we have seen the waiver must be enabled on the product before we upload the package containing the hidden entry, so we are holding the upload until you confirm.`

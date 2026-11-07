@@ -59,7 +59,13 @@ OnBackgroundActivated
 3. **★ 一把 `SemaphoreSlim(1,1)` 串行化。** 文件回路天然串行（消费即删，一次一条），AppService 会**并发**投递。`connect` 和 `disconnect` 落在同一秒就是竞态 —— 对隧道来说这是最坏的那种竞态。闸把它退回原来那个"一次只有一条"的语义。
 4. **响应一定发得出去，异常不能吞。** 服务端 catch 里回 `ValueSet{["error"]=…}`，且这个 `SendResponseAsync` 自己再套 try —— 连接已经断的时候它必抛，而那时除了日志没人能看见。
 
-命令表只有一个实现：`DebugCommandLoop.ExecuteAsync(string raw)`。文件回路和 AppService 都只是它外面的一层壳 ⇒ 两条通道的命令语义不会漂移（改命令只改一处）。命令表本身没动：`status / connect / disconnect / recreate / probe / controller / conf / groups / logs / select <组名> <节点名> / bind <网卡名|-> / mode <rule|global|direct> / delay [节点名] / connections [kill <id>|kill-all] / logtail [app|plugin|sessions] [行数]`；`watchdog-off` 仍然没有。
+命令表只有一个实现：`DebugCommandLoop.ExecuteAsync(string raw)`。文件回路和 AppService 都只是它外面的一层壳 ⇒ 两条通道的命令语义不会漂移（改命令只改一处）。
+
+★【1.0.142 · Docs/86】本文件**不再抄一遍名单**。这一行原来列的是**本篇写作时（app `1.0.42.0`，见开头对应版本那行）**的 15 条，
+而装机取证的 1.0.141 上它已经漏掉了 `sub* / reload / profiles / appsplit / appsplit-probe`，
+1.0.142 又添了 8 条 —— 名单抄进文档就是第三份真值表，形状与 Docs/85 §1「说明书 = 服务端行为」违反的那格一模一样。
+要名单：机器读 `clashuwp-cli --commands --json`，人读 `ClashUWP\Backend\DebugCommandLoop.cs` 的 switch；
+`watchdog-off` 仍然没有。
 
 ---
 
@@ -69,6 +75,7 @@ OnBackgroundActivated
 > 命令表 / 通道 / 探测 / guard / doctor / selftest 六个文件，新增自说明书（`help`、
 > `--commands --json`）、危险命令 `--force` 闸门、`doctor` 六阶段体检与 `guard` 连通性兜底，
 > 并以 `ClashUWP.Cli_1.0.2.0_x64.msix` 重新打包 —— 见 Docs/28。
+> **1.0.6 起这一节里的"版本 / 退出码 0 / `--json` 只管 `--commands`"三处口径已被订正** —— 见 Docs/85。
 > 下面这段协议描述仍然有效：两条通道（AppService 与 `debug-cmd.txt`）共用一张命令表。
 
 协议与文件回路逐字对齐：请求 `ValueSet{["cmd"]=单行命令}`，响应 `ValueSet{["out"]=原文}` 或 `["error"]=原因`；命令行剩余参数用**一个空格**拼回单行，所以带空格的节点名加引号照抄即可。
@@ -85,13 +92,23 @@ clashuwp-cli --timeout 30 status        # 命令超时（秒，默认 120）
 
 ★ `--list` / `--selftest` **去掉前面的 `--` 也认**（实测两种写法都过）：走应用执行别名时，敲进去的第一个词就是别名本身（`clashuwp-cli selftest`，前面没有 `--` 可给），只认带连字符的写法会让它被当成命令原文发给服务端、回一句"未知命令"。服务端命令表里没有 `list` / `selftest` 这两条 ⇒ 不会撞车。
 
-退出码：`0` 成功 / `2` 连接失败 / `3` 服务端返回错误 / `4` 参数与包发现问题 / `5` 超时 / `6` 自检失败。
+退出码：`0` **服务端已应答**（不等于动作成功，判据在应答原文里）/ `2` 连接失败 / `3` 服务端返回错误 / `4` 参数与包发现问题 / `5` 超时 / `6` 自检失败 / `7` tunnel 级未加 `--force` / `8..10` guard 的已拆·拆失败·干跑。
+★【1.0.6 · Docs/85】这句原先写的是 `0` 成功 —— 而服务端只在**抛异常**时才走 `error` 通道（`App.cs` 的 handler 正常路径只回 `out`），
+所以 `connect`/`disconnect` 失败的正常形态就是 **exit=0 + 一段失败原文**；把 0 读成"已连接"是脚本最容易犯的错。装机态请改读 `--json` 的 `answered`/`text`。
 
 两个实测发现（不是从文档读来的）：
 
 - ★ **`OpenAsync()` 在服务端还没声明 `ClashUWP.Debug` 时不快速失败，而是无限挂起**（平台在尝试激活主应用）。第一版 CLI 就无声卡死在这里。所以连接也必须有闸：`OpenAsync().AsTask().WaitAsync(15s)` ⇒ 超时后明确报"服务端未声明 AppService"，退出码 2。
-- **`PackageFamilyName` 不写死。** 主包 Identity Name 是那个 GUID（`421769c5-…`），FamilyName 的发布者 hash 后缀每次重装会变（项目记忆里「包名是 GUID」那条坑）。CLI 存 Name，运行时 `PackageManager.FindPackagesForUser("")` 反查 PFN。
-- ★ **`AppServiceConnectionStatus` 和 `AppServiceResponseStatus` 是两套枚举，别把它们混成"连不上"。** 连接侧失败（`AppUnavailable` / `AppServiceUnavailable`）退出码 2；`OpenAsync` 已 `Success` 之后服务端没答上，回的是 `响应状态异常: <AppServiceResponseStatus>`、退出码 3 —— 1.0.42 就是这个形状，顺着"连接失败"查会走错方向，见 §6.2。
+- **`PackageFamilyName` 不写死。** CLI 存 Identity **Name**，运行时 `PackageManager.FindPackagesForUser("")` 反查 PFN —— FamilyName 的发布者 hash 后缀随签名证书变。
+  ★【订正 · Docs/38 §3.4 F5】本条原先写"主包 Identity Name 是那个 GUID（`421769c5-…`）"，那是 **1.0.74 及以前**的形态：
+  主清单 Identity Name 在 `3b11f69`（1.0.74→1.0.75）才换成 `8B8CC4F4.ClashUWP`，家族哈希跟着变 ⇒ 老包新包是两个家族、LocalState 不互通。
+  当时没同步改 CLI 的发现逻辑，于是 1.0.75 起所有不带 `--pfn` 的命令一律"找不到目标包"（退出码 4）—— 现在以 `AppServiceChannel.TargetPackageName` 为准，跨包身份一律现查（`list` / `doctor` 阶段1）。
+- ★ **`AppServiceConnectionStatus` 和 `AppServiceResponseStatus` 是两套枚举，别把它们混成"连不上"。** 连接侧失败（`AppUnavailable` / `AppServiceUnavailable`）退出码 2；`OpenAsync` 已 `Success` 之后服务端没答上，退出码 3 —— 1.0.42 就是这个形状，顺着"连接失败"查会走错方向，见 §6.2。
+  ★【1.0.6 · Docs/85】应答侧的原文不再是 `响应状态异常: <枚举名>` 一句话：`AppServiceChannel.StatusHint` 按
+  `Failure / ResourceLimitsExceeded / MessageSizeTooLarge / AppUnavailable` 分别写清"这意味着什么、下一步做什么"
+  （成员名现读 `Microsoft.Windows.SDK.NET.dll` 里的投影元数据为证：`Success/Failure/ResourceLimitsExceeded/Unknown/…`，
+  没有 `ServerBusy`、也没有 `NetworkError` —— 想当然写会直接 CS0117）。
+  实测形状：`logs` 有过一次 `Status=Failure` 而 `doctor` 全绿，只给"异常"两字就只能重跑碰运气。
 
 纪律照抄文件回路那条：`connect / disconnect / recreate` 会碰隧道，本工具只是把命令**原样传过去** —— 自动化脚本里不要无条件下发这三条，收工前确认没有自动重拨。
 
@@ -146,7 +163,7 @@ AOT 编译通过**不代表** WinRT 投影跑得起来：`ValueSet` 本质是 `I
 （启动用 `Measure-Command` 连跑 5 次取 min/avg/max；AOT 侧没有第三方依赖，只对比自己的两种发布。）
 csproj 里 `PublishAot` / `StripSymbols` / `DebugType=none`（Release 才关符号）/ RID 按 Platform 映射都写死了，`dotnet publish -c Release` 不带 `-r` 就出单文件。
 
-### 5.2 可复现配方（当前产物：`ClashUWP.Cli\ClashUWP.Cli_1.0.1.0_x64.msix`，签名 Valid，CN=gold）
+### 5.2 可复现配方（当前产物：`ClashUWP.Cli\ClashUWP.Cli_1.0.6.0_x64.msix`，签名 Valid，CN=gold）
 
 ```powershell
 cd ClashUWP.Cli
@@ -158,6 +175,14 @@ winapp package bin/publish `
 ```
 
 两个只有实测才知道的细节：VS 生成的 `TemporaryKey.pfx` **口令为空**（不传空口令是 `Cryptography_Pfx_BadPassword`）；`winapp manifest generate` 出来的清单里 `Executable` 是构建期 token，folder mode 没有 msbuild 目标去替换它，必须改成真实 exe 名。
+
+★ **【1.0.6 · Docs/85 复验时补】别试 project mode。** `winapp package ./ClashUWP.Cli/ClashUWP.Cli.csproj -c Release`
+会先把 AOT 发布跑成功（`Generating native code` → `publish\`），然后在最后一步拒绝：
+`'ClashUWP.Cli.csproj' publishes as an unpackaged app (WindowsPackageType=None), which has no MSIX manifest to package`。
+这不是配置写错 —— 本工程**本来就没有** msbuild 打包目标（清单是手写的，见上面那段），
+所以 winapp 的"帮你 build 再 package"那条路对本工程结构性地不通，folder mode 是唯一路线。
+（本轮 1.0.6.0 实际走的就是上面这四行，产物 3.18 MB，`Get-AuthenticodeSignature` = Valid，signer `CN=gold` / `EDF4E8E0…`，
+与已装 1.0.5.0 同证书 ⇒ `Add-AppxPackage` 原地升级成功。）
 
 ★ 没验过的两件事，别说成做了：**arm64 的 AOT 发布没跑过**（本机 x64；`dotnet build -p:Platform=arm64` 是通的，0 警告 0 错误，所以 VS 里选 arm64 不会连编译都进不去，但 AOT 链接到 arm64 原生产物这一步没执行）；**多架构 `.msixbundle` 没打**（官方指南 Tip 3 是 `winapp pack ./x64 ./arm64`，要两条发布都成功才有意义）。
 
