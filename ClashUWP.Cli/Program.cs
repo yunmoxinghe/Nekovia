@@ -30,6 +30,7 @@
 //   clashuwp-cli --commands --json            机器可读命令表
 //   clashuwp-cli help connect                 单条命令的口径（危险级 / 参数 / 例子）
 //   clashuwp-cli status                       透传给主应用
+//   clashuwp-cli status --json                同一条，但应答包成单行 JSON（脚本不用按行猜）
 //   clashuwp-cli --force connect              透传 + 放行碰隧道的命令
 //   clashuwp-cli selftest                     只验本工具的 WinRT/AOT 通路，不碰主应用
 //   clashuwp-cli list                         只打印目标包 PFN
@@ -38,21 +39,45 @@
 //   --pfn <PFN>       指定主应用 PackageFamilyName，默认按 Identity Name 反查
 //   --force           放行 tunnel 级命令
 //   --timeout <秒>    透传应答超时（默认 120）与 doctor 读超时；guard 用 --cmd-timeout
-//   --json            配合 --commands 输出机器可读表
+//   --json            可机读的出口都吃：--commands / 任意透传命令 / list / version / doctor；
+//                     guard 是唯一明确不吃的（它是持续观察的流，本身已是单行 kv）
 //
-// 退出码: 0 成功 · 2 连不上主应用 · 3 服务端报错 · 4 参数/包发现 · 5 超时
+// 退出码: 0 服务端已应答 · 2 连不上主应用 · 3 服务端报错 · 4 参数/包发现 · 5 超时
 //         6 selftest 失败 · 7 tunnel 未加 --force · 8 guard 已拆 · 9 guard 拆失败 · 10 guard 干跑
+//         ★ 0 不等于"动作成功"（见 CommandCatalog.ExitCodeNote），判成败读应答原文或 --json 的 text
 
 namespace ClashUWP.Cli;
 
 internal static class Program
 {
     /// <summary>
-    /// 手工常量而不是取程序集版本：本工程以 Native AOT 发布，
-    /// <c>Assembly.GetName().Version</c> 在裁剪后的产物里不保证回得到 csproj 里那个数，
-    /// 而 <c>version</c> 这条命令存在的意义正是「报出装的到底是哪版」，不能自己先不确定。
+    /// 本 CLI 自己的版本。<b>真值是包身份</b>，不是这里的常量。
+    /// ★【1.0.6 改】原来这里是唯一来源、手工常量 <c>"1.0.2"</c>，而 csproj 的 &lt;Version&gt;
+    ///   已经走到 1.0.5 —— 于是 <c>--version</c> 这条"存在的意义就是报出装的到底是哪版"的命令，
+    ///   自己先报错了版本（现读装机：包 1.0.5.0，答 1.0.2）。
+    ///   现在装机态一律读 <see cref="Windows.ApplicationModel.Package.Current"/>（本工程也是 MSIX 桌面桥，
+    ///   版本随包走，csproj 改一处三处出口同步）；只有<b>未打包</b>直跑 bin 时取不到包身份，
+    ///   才退回下面这个常量并明说是 fallback。
+    /// ★ 这个常量要跟 csproj 的 &lt;Version&gt; 一起改（两处同源）；它只服务"未打包直跑 bin"这一种形态。
+    /// 原注释里"Assembly.GetName().Version 在 AOT 裁剪后不保证回得到 csproj 那个数"仍然成立，
+    ///   所以不走程序集版本，走包身份 —— 那是 OS 侧的事实，不经过裁剪。
     /// </summary>
-    private const string CliVersion = "1.0.2";
+    private const string FallbackCliVersion = "1.0.8";
+
+    /// <summary>包身份优先、常量兜底；<c>--json</c> 与 <c>--version</c>、<c>--commands</c> 共用这一个函数。</summary>
+    private static (string Version, bool FromPackage) ReadCliVersion()
+    {
+        try
+        {
+            var v = Windows.ApplicationModel.Package.Current.Id.Version;
+            return ($"{v.Major}.{v.Minor}.{v.Build}.{v.Revision}", true);
+        }
+        catch
+        {
+            // 未打包直跑（bin 里的 exe / dotnet run）没有包身份，这是正常形态而不是故障。
+            return (FallbackCliVersion, false);
+        }
+    }
 
     /// <summary>透传的默认应答超时（秒）。connect 拨号可能几十秒，别把它掐死。</summary>
     private const int DefaultTimeoutSec = 120;
@@ -122,32 +147,58 @@ internal static class Program
             case "-h":
             case "--help":
             case "help":
+            {
                 // help <命令> 只讲一条：AI 常常不是要全表，而是要确认这一条怎么发。
-                Console.WriteLine(rest.Count > 0 ? Detail(rest[0]) : CommandCatalog.HelpText());
+                string text = rest.Count > 0 ? Detail(rest[0]) : CommandCatalog.HelpText();
+                // --json 对 help 也认：说明书本身给成单行 JSON，脚本就不用整屏扫。
+                Console.WriteLine(json
+                    ? CommandCatalog.ReplyJson(route, string.Join(' ', rest), ExitCodes.Ok, text, null)
+                    : text);
                 return ExitCodes.Ok;
+            }
 
             case "--commands":
             case "commands":
             case "command-list":
-                Console.WriteLine(json ? CommandCatalog.JsonText() : TableOnly());
+                Console.WriteLine(json ? CommandCatalog.JsonText(ReadCliVersion().Version) : FullTable());
                 return ExitCodes.Ok;
 
             case "--version":
             case "version":
-                Console.WriteLine($"clashuwp-cli {CliVersion}");
+            {
+                (string ver, bool fromPkg) = ReadCliVersion();
+                if (json)
+                    Console.WriteLine(CommandCatalog.ReplyJson("version", "", ExitCodes.Ok,
+                        ver, fromPkg ? null : ["未取得包身份（未打包直跑），这是 csproj 里的兜底常量"]));
+                else
+                    Console.WriteLine(fromPkg ? $"clashuwp-cli {ver}"
+                                              : $"clashuwp-cli {ver}（未打包直跑，取的是兜底常量；装机态读包身份）");
                 return ExitCodes.Ok;
+            }
 
             case "--list":
             case "list":
             {
                 AppServiceChannel.Package? pkg = AppServiceChannel.FindTargetPackage();
                 if (pkg is null)
+                {
+                    if (json)
+                        Console.WriteLine(CommandCatalog.ReplyJson("list", "", ExitCodes.PackageNotFound,
+                            $"找不到目标包（Name={AppServiceChannel.TargetPackageName}）—— ClashUWP 未安装", null));
                     return Fail(ExitCodes.PackageNotFound,
                         $"找不到目标包（Name={AppServiceChannel.TargetPackageName}）—— ClashUWP 未安装",
                         "下一步：安装主包；装没装、版本对不对都让 doctor 一次说清（clashuwp-cli doctor --offline）");
-                Console.WriteLine(pkg.Value.FamilyName);
-                if (pfn is not null) Console.Error.WriteLine($"（注意：--pfn={pfn} 覆盖了反查结果）");
-                Console.Error.WriteLine($"已装版本 v{pkg.Value.Version} · AppService={AppServiceChannel.ServiceName}");
+                }
+                if (json)
+                    Console.WriteLine(CommandCatalog.ReplyJson("list", "", ExitCodes.Ok,
+                        $"pfn={pkg.Value.FamilyName} version={pkg.Value.Version} service={AppServiceChannel.ServiceName}",
+                        pfn is null ? null : [$"--pfn={pfn} 覆盖了反查结果"]));
+                else
+                {
+                    Console.WriteLine(pkg.Value.FamilyName);
+                    if (pfn is not null) Console.Error.WriteLine($"（注意：--pfn={pfn} 覆盖了反查结果）");
+                    Console.Error.WriteLine($"已装版本 v{pkg.Value.Version} · AppService={AppServiceChannel.ServiceName}");
+                }
                 return ExitCodes.Ok;
             }
 
@@ -158,10 +209,18 @@ internal static class Program
                 return SelfTest.Run();
 
             case "doctor":
-                return await Doctor.RunAsync(rest, pfn, timeoutOverride);
+                return await Doctor.RunAsync(rest, pfn, timeoutOverride, json);
 
             case "guard":
             {
+                if (json)
+                {
+                    // 与其静默吞掉开关，不如明说：guard 是持续观察的流，逐行本身已是 kv 形态。
+                    Console.Error.WriteLine("guard 不提供 --json：它是按 --interval 持续观察的流，" +
+                                            "每行已写成 `[guard] #N HH:mm:ss ok=0|1 <ms> 连续失败=x/y <原因>` 的单行 kv，直接按空格切就行。");
+                    Console.Error.WriteLine("  要一次性判定请用 doctor --target <目标> --json（单次探测 + 六阶段结构化结果）。");
+                    return ExitCodes.Usage;
+                }
                 // 目标 = 第一个不属于「开关值」的位置参数；其余原样交给 guard 自己判。
                 string? target = null;
                 var gflags = new List<string>();
@@ -190,34 +249,63 @@ internal static class Program
 
             // ── 透传：发给主应用的命令表（DebugCommandLoop）──────────────
             default:
-                return await PassThroughAsync(route, rest, pfn, force, timeoutOverride);
+                return await PassThroughAsync(route, rest, pfn, force, timeoutOverride, json);
         }
     }
 
     /// <summary>
     /// 把一行命令发给主应用。这里集中了「发出去之前先拦一道」的全部理由：
     ///   · 危险闸门：tunnel 级（connect/recreate/probe/subuse）与<b>本表没登记的名字</b>都要 --force；
+    ///   · 拼写与撞车：未登记的名字先给"最接近的是哪条 / 会被哪个前缀吞掉"，
+    ///     因为服务端对 bind/mode/... 用 StartsWith —— 多打一个字母不是报未知命令，
+    ///     而是<b>落到另一条命令且参数为空</b>（bindx ⇒ 清空出站绑卡）。这种形态必须在本地说话。
     ///   · 参数校验：只挡服务端一定会拒、或语义一定歧义的形态（详见 CommandCatalog.Validate 注释）。
     /// 未登记的名字按 Tunnel 处理是刻意的 fail-closed：主应用以后加了命令而这张表没跟上时，
     /// 宁可多要一次 --force，也不能把"没见过"当成"安全"。
     /// </summary>
     private static async Task<int> PassThroughAsync(
-        string cmdName, List<string> parts, string? pfn, bool force, int? timeoutOverride)
+        string cmdName, List<string> parts, string? pfn, bool force, int? timeoutOverride, bool json)
     {
         string arg = string.Join(' ', parts);
         CommandInfo? info = CommandCatalog.Find(cmdName);
+        var notes = new List<string>();     // 人读走 stderr，--json 时进 notes 字段（一处事实两种出口）
 
         if (info is null)
         {
-            Console.Error.WriteLine(
-                $"注意：「{cmdName}」不在本工具的命令表里 —— 可能是主应用版本比这张表新，也可能是拼错了。");
-            Console.Error.WriteLine("  看已登记的命令：clashuwp-cli --commands --json");
+            string[] near = CommandCatalog.Suggest(cmdName);
+            string? owner = CommandCatalog.PrefixOwner(cmdName);
+            notes.Add($"未登记：「{cmdName}」不在本工具的命令表里 —— 可能是主应用版本比这张表新，也可能是拼错了。");
+            if (owner is not null)
+                notes.Add($"★ 撞前缀：服务端对 {CommandCatalog.Canonical(owner)} 用 StartsWith 匹配，" +
+                          $"「{cmdName}」很可能被当成 {CommandCatalog.Canonical(owner)} 且参数为空" +
+                          $"（空参数对 bind 是清空绑卡、对 reload 是走默认配置路径）。" +
+                          $"确认不是笔误才加 --force 重发。");
+            if (near.Length > 0)
+                notes.Add($"最接近的命令：{string.Join(", ", near)}（看已登记的命令：clashuwp-cli --commands --json）");
+            else
+                notes.Add("看已登记的命令：clashuwp-cli --commands --json");
+
+            if (!force)
+            {
+                foreach (string n in notes) Console.Error.WriteLine(n);
+                // 撞前缀或明显拼错（有近似名）时，语义是"参数写错了"→ 4；
+                // 纯未见过的名字才维持"要 --force"→ 7。两种都不发，都 fail-closed。
+                bool looksLikeTypo = owner is not null || near.Length > 0;
+                if (json) Console.WriteLine(CommandCatalog.ReplyJson(cmdName, arg,
+                    looksLikeTypo ? ExitCodes.Usage : ExitCodes.ForceRequired, "", notes));
+                Console.Error.WriteLine(looksLikeTypo
+                    ? "  已被本地拦下：没有把这条发出去。改成上面最接近的名字，或确认无误后加 --force。"
+                    : "  已被拦下：未登记的名字一律按 tunnel 级要求 --force（fail-closed）。");
+                return looksLikeTypo ? ExitCodes.Usage : ExitCodes.ForceRequired;
+            }
+            foreach (string n in notes) Console.Error.WriteLine(n);
         }
         else if (parts.Count > 0 && parts[0].StartsWith("--"))
         {
             // 只读命令的多余开关不拦，但透传会把 "--xxx" 原样拼进命令行送给内核，
             // 于是"参数写错"变成"内核收到一句怪命令"。这里先提示，省一轮取证。
-            Console.Error.WriteLine($"注意：命令后面还有看起来像开关的东西（{parts[0]}），它会原样拼进命令行。");
+            notes.Add($"注意：命令后面还有看起来像开关的东西（{parts[0]}），它会原样拼进命令行。");
+            if (!json) Console.Error.WriteLine(notes[^1]);
         }
 
         bool requiresForce = info is null ||
@@ -232,6 +320,8 @@ internal static class Program
                 (cmdName.Contains("connect", StringComparison.OrdinalIgnoreCase)
                     ? "；看有哪些订阅可选：clashuwp-cli sublist" : ""));
             Console.Error.WriteLine("  例外：disconnect 不要求 --force —— 它是把网络还回去的逃生口。");
+            if (json) Console.WriteLine(CommandCatalog.ReplyJson(cmdName, arg, ExitCodes.ForceRequired, "",
+                ["已被本地闸门拦下，未下发：tunnel 级命令需要 --force"]));
             return ExitCodes.ForceRequired;
         }
 
@@ -240,11 +330,19 @@ internal static class Program
         {
             Console.Error.WriteLine(invalid);
             Console.Error.WriteLine($"  完整口径：clashuwp-cli help {CommandCatalog.Canonical(cmdName)}");
+            if (json) Console.WriteLine(CommandCatalog.ReplyJson(cmdName, arg, ExitCodes.Usage,
+                invalid, ["本地参数校验未通过，未下发"]));
             return ExitCodes.Usage;
         }
 
         AppServiceChannel.Reply r = await AppServiceChannel.SendAsync(
             arg.Length == 0 ? cmdName : $"{cmdName} {arg}", pfn, timeoutOverride ?? DefaultTimeoutSec);
+
+        if (json)
+        {
+            Console.WriteLine(CommandCatalog.ReplyJson(cmdName, arg, r.Code, r.Text, notes.Count > 0 ? notes : null));
+            return r.Code;
+        }
 
         if (r.Code == ExitCodes.Ok)
         {
@@ -267,6 +365,11 @@ internal static class Program
             _ => "下一步：上面的原文就是服务端的答复，按它写的来；拿不准就 clashuwp-cli help",
         };
         Console.Error.WriteLine(next);
+        // ★ 服务端只在<b>抛异常</b>时才走 error 通道，所以这里收到的 3 是"命令跑完但回了失败原因"
+        //   之外的真错误；顺带把 0 的确切含义说清楚（和 --json 的 answered 字段同一个事实），
+        //   免得脚本把"应答成功"读成"动作成功"。
+        if (r.Code == ExitCodes.ServerError)
+            Console.Error.WriteLine($"  注：{CommandCatalog.ExitCodeNote}");
         return r.Code;
     }
 
@@ -279,35 +382,68 @@ internal static class Program
     {
         CommandInfo? c = CommandCatalog.Find(name);
         if (c is null)
-            return $"「{name}」不在命令表里。\n主应用的命令真身在 DebugCommandLoop，" +
-                   $"本工具这条表可能滞后 —— 先跑：clashuwp-cli --commands --json 看已登记了哪些。";
+        {
+            // help doctor / help selftest 问的是本地元命令，答"不在命令表里"等于没答。
+            CommandInfo? m = CommandCatalog.FindMeta(name);
+            if (m is not null)
+                return $"元命令：{m.Name}（本进程自己答，不透传给主应用）\n" +
+                       $"参数：{(m.Args.Length == 0 ? "无" : m.Args)}\n" +
+                       $"说明：{m.Summary}\n" +
+                       $"注：元命令都不碰隧道，任何时候可发；guard 内部的兜底 disconnect 是" +
+                       "「只拆不建」的单向动作，见 --help 的 guard 行。";
+
+            string? owner = CommandCatalog.PrefixOwner(name);
+            string[] near = CommandCatalog.Suggest(name);
+            return $"「{name}」不在命令表里。\n" +
+                   (owner is null ? "" : $"  ★ 但服务端对 {CommandCatalog.Canonical(owner)} 用 StartsWith 匹配，" +
+                       $"「{name}」有可能被当成那条命令且参数为空 —— 不要靠 --force 硬发。\n") +
+                   (near.Length == 0 ? "" : $"  最接近的命令：{string.Join(", ", near)}\n") +
+                   "主应用的命令真身在 DebugCommandLoop，本工具这条表可能滞后 —— " +
+                   "先跑：clashuwp-cli --commands --json 看已登记了哪些。";
+        }
 
         var sb = new System.Text.StringBuilder();
         sb.AppendLine($"命令：{c.Name}" + (c.Aliases is { Length: > 0 } a ? $"（别名 {string.Join(", ", a)}）" : ""));
-        sb.AppendLine($"参数：{(c.Args.Length == 0 ? "无" : c.Args)}");
+        sb.AppendLine($"参数：{(c.Args.Length == 0 ? "无（带任何参数都会被本地拒掉）" : c.Args)}");
         sb.AppendLine($"级别：{CommandCatalog.DangerTag(c.Danger)}" +
                       $"（{c.Danger switch { Danger.Read => "纯读，任何时候可发"
                           , Danger.State => "改内核运行态或落订阅文件，不碰隧道，但会影响下一次连接"
                           , _ => "碰隧道或系统 VPN profile，失败形态是整机断网" }}）");
         sb.AppendLine($"需要 --force：{(CommandCatalog.NeedsForce(c.Name) ? "是" : "否")}");
+        sb.AppendLine($"服务端匹配：{(CommandCatalog.MatchOf(c.Name) == "prefix"
+            ? "StartsWith（名字多打字母会被吞成这条命令，参数为空）" : "整词相等（名字多打字母 = 未知命令）")}");
         sb.Append("说明：").AppendLine(c.Summary);
         sb.AppendLine($"下发：clashuwp-cli {(CommandCatalog.NeedsForce(c.Name) ? "--force " : "")}{c.Name}" +
                       (c.Args.Length == 0 ? "" : $" {c.Args}"));
+        sb.AppendLine("    加 --json 得到单行 {\"cmd\":…, \"exit\":…, \"text\":…}，text 就是下面这段原文，脚本不用按行猜。");
         sb.AppendLine("注：参数原样拼成一行命令送给主应用，所以带空格的值要加引号；" +
-                      "节点名中间的空格保得住，首尾空格两端都会 Trim 掉。");
+                      "命令名会被小写化，但网卡名/组名/节点名区分大小写；首尾空格两端都会 Trim 掉。");
+        sb.AppendLine($"注：{CommandCatalog.ExitCodeNote}");
         return sb.ToString();
     }
 
-    /// <summary>只要命令表那一段（<c>--commands</c> 不带 --json 时的形态，比整份 help 好切）。</summary>
-    private static string TableOnly()
+    /// <summary>
+    /// 命令表 + 本地元命令 + 两条会咬人的口径（<c>--commands</c> 不带 --json 时的形态）。
+    /// 【为什么把元命令也印出来】只印 Commands[] 会让读的人以为 doctor/guard/selftest 不存在，
+    ///   而 --commands --json 里已经有 metaCommands 段了 —— 两种出口少一段就是漂。
+    /// </summary>
+    private static string FullTable()
     {
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("级别 | 命令 | 参数 | 说明");
         sb.AppendLine("read=纯读 / state=改运行态或落文件 / tunnel=碰隧道，失败即整机断网");
         foreach (CommandInfo c in CommandCatalog.Commands)
-            sb.AppendLine($"  {CommandCatalog.DangerTag(c.Danger),-6} | {c.Name,-12} | " +
+            sb.AppendLine($"  {CommandCatalog.DangerTag(c.Danger),-6} | {c.Name,-14} | " +
                           $"{(c.Args.Length == 0 ? "-" : c.Args),-24} | {c.Summary}" +
                           (c.Aliases is { Length: > 0 } a ? $"  (别名: {string.Join(",", a)})" : ""));
+        sb.AppendLine();
+        sb.AppendLine("本地元命令（不透传给主应用）:");
+        foreach (CommandInfo m in CommandCatalog.MetaCommands)
+            sb.AppendLine($"  meta   | {m.Name,-12} | {(m.Args.Length == 0 ? "-" : m.Args),-24} | {m.Summary}");
+        sb.AppendLine();
+        sb.AppendLine($"注：{CommandCatalog.ExitCodeNote}");
+        sb.AppendLine($"注：前缀匹配的命令族 = {string.Join("/", CommandCatalog.PrefixMatchedNames)}" +
+                      " —— 这些名字打错不会被拒，而是落到该命令且参数为空；未登记的名字一律要求 --force。");
         return sb.ToString();
     }
 

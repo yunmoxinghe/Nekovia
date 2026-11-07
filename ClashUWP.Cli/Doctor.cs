@@ -18,12 +18,19 @@ namespace ClashUWP.Cli;
 internal static class Doctor
 {
     private static bool _offline;
+    private static bool _json;
     private static string? _targetRaw;
     private static string? _pfn;
     private static int _timeout = 20;
     private static int _probeTimeoutSec = 5;
     private static int _method = 0;   // 0 auto / 1 tcp / 2 http
     private static int _expectStatus;  // 0 = 任何响应都算通；给了就按它卡（配合 generate_204）
+
+    /// <summary>--json 时阶段行先进这个列表，最后一次性吐成数组（人类模式逐行即时打印）。</summary>
+    private static readonly List<(int Stage, string State, string Verdict, string Next)> Stages = [];
+
+    /// <summary>阶段行之外的补充说明（比如"这条 WARN 是空闲态"），--json 时进 notes 段。</summary>
+    private static readonly List<string> FreeNotes = [];
 
     /// <summary>
     /// 阶段编号是固定的：1 包发现 · 2 WinRT/AOT 通路 · 3 AppService 通道 · 4 内核应答 ·
@@ -35,22 +42,28 @@ internal static class Doctor
     /// 两处解析同一开关必然漂）。给定时用它，否则用体检自己的 20s：
     /// doctor 读的都是纯读命令，20s 不通就是不通，等 120s 只会让人以为卡死。
     /// </param>
-    public static async Task<int> RunAsync(List<string> flags, string? pfn, int? timeoutOverride)
+    public static async Task<int> RunAsync(List<string> flags, string? pfn, int? timeoutOverride, bool json)
     {
         _pfn = pfn;
+        _json = json;
+        Stages.Clear();
+        FreeNotes.Clear();
         if (timeoutOverride is > 0) _timeout = timeoutOverride.Value;
         string? err = ParseFlags(flags);
         if (err is not null)
         {
             Console.Error.WriteLine(err);
             Console.Error.WriteLine("用法: clashuwp-cli doctor [--offline] [--target <host|url>] " +
-                "[--method tcp|http] [--expect 204] [--probe-timeout 5] [--timeout 20]");
+                "[--method tcp|http] [--expect 204] [--probe-timeout 5] [--timeout 20]；配 --json 出阶段数组");
             return ExitCodes.Usage;
         }
 
         var notes = new List<string>();
-        Console.WriteLine("clashuwp-cli doctor —— 逐级体检（全程只读，不碰隧道）");
-        Console.WriteLine();
+        if (!_json)
+        {
+            Console.WriteLine("clashuwp-cli doctor —— 逐级体检（全程只读，不碰隧道）");
+            Console.WriteLine();
+        }
 
         // ── 阶段 1 · 包发现 ────────────────────────────────────────────
         AppServiceChannel.Package? pkg = AppServiceChannel.FindTargetPackage();
@@ -59,8 +72,7 @@ internal static class Doctor
             Line(1, "FAIL", $"目标包未安装（Identity Name={AppServiceChannel.TargetPackageName}）",
                 "装 ClashUWP 主包后重跑；本工具不需要主应用正在运行，但包必须在");
             notes.Add("主包缺失");
-            Console.WriteLine("\n[doctor] VERDICT=blocked —— 第 1 步就断了，后面无从谈起");
-            return ExitCodes.PackageNotFound;
+            return Finish(ExitCodes.PackageNotFound, "blocked", "第 1 步就断了，后面无从谈起");
         }
         string pfnUsed = _pfn ?? pkg.Value.FamilyName;
         Line(1, "PASS", $"已安装 v{pkg.Value.Version} · PFN={pkg.Value.FamilyName}",
@@ -69,8 +81,7 @@ internal static class Doctor
         if (_offline)
         {
             Line(2, "SKIP", "--offline：只做包发现", "去掉 --offline 才会连主应用");
-            Console.WriteLine("\n[doctor] VERDICT=package-only（离线体检完成）");
-            return ExitCodes.Ok;
+            return Finish(ExitCodes.Ok, "package-only", "离线体检完成（只验了包在不在、PFN 与版本）");
         }
 
         // ── 阶段 2 · 本工具的 WinRT/AOT 通路 ───────────────────────────
@@ -151,8 +162,7 @@ internal static class Doctor
         if (channelOk && !kernelAwake)
         {
             if (anyConnected) notes.Add("会话已连接但内核不应答");
-            else Console.WriteLine(
-                "[doctor] 说明：阶段4 的 WARN 是空闲态 —— 没有已连接会话时内核本来就不跑，这不算故障。");
+            else FreeNotes.Add("说明：阶段4 的 WARN 是空闲态 —— 没有已连接会话时内核本来就不跑，这不算故障。");
         }
 
         // ── 阶段 6 · 数据面连通（可选）─────────────────────────────────
@@ -180,20 +190,69 @@ internal static class Doctor
             if (!ok) notes.Add("数据面不通");
         }
 
-        Console.WriteLine();
-        if (notes.Count == 0)
-            Console.WriteLine("[doctor] VERDICT=ok —— 包、通道、profile 就位" +
-                (channelOk && !kernelAwake ? "（当前空闲：没有已连接会话，内核未起）"
-                                           : "，内核应答正常") +
-                (_targetRaw is null ? "；未做数据面判定，加 --target 才做" : "；数据面连通已验"));
-        else
-            Console.WriteLine($"[doctor] VERDICT=issues —— {string.Join("；", notes)}");
-        return notes.Count == 0 ? ExitCodes.Ok : ExitCodes.ServerError;
+        string verdict = notes.Count == 0 ? "ok" : "issues";
+        string reason = notes.Count == 0
+            ? "包、通道、profile 就位" +
+              (channelOk && !kernelAwake ? "（当前空闲：没有已连接会话，内核未起）" : "，内核应答正常") +
+              (_targetRaw is null ? "；未做数据面判定，加 --target 才做" : "；数据面连通已验")
+            : string.Join("；", notes);
+        return Finish(notes.Count == 0 ? ExitCodes.Ok : ExitCodes.ServerError, verdict, reason);
     }
+
+    /// <summary>
+    /// 收口：人类模式打 VERDICT 行，--json 把六阶段 + 结论 + 退出码一次吐成单行 JSON。
+    /// 【为什么退出码也进 JSON】doctor 有 issues 时回 3，而 3 在透传里是"服务端报错"——
+    ///   读 JSON 的人不必去记这层复用，看 exit 与 verdict 两个字段就够。
+    /// </summary>
+    private static int Finish(int code, string verdict, string reason)
+    {
+        if (!_json)
+        {
+            foreach (string n in FreeNotes) Console.WriteLine($"[doctor] {n}");
+            Console.WriteLine();
+            Console.WriteLine($"[doctor] VERDICT={verdict} —— {reason}");
+        }
+        else
+        {
+            var sb = new StringBuilder();
+            sb.Append("{\"tool\":\"clashuwp-cli\",\"cmd\":\"doctor\",\"exit\":").Append(code)
+              .Append(",\"verdict\":\"").Append(CommandCatalog.JsonStr(verdict)).Append('"')
+              .Append(",\"reason\":\"").Append(CommandCatalog.JsonStr(reason)).Append('"')
+              .Append(",\"stages\":[");
+            for (int i = 0; i < Stages.Count; i++)
+            {
+                if (i > 0) sb.Append(',');
+                var s = Stages[i];
+                sb.Append("{\"stage\":").Append(s.Stage)
+                  .Append(",\"state\":\"").Append(CommandCatalog.JsonStr(s.State)).Append('"')
+                  .Append(",\"verdict\":\"").Append(CommandCatalog.JsonStr(s.Verdict)).Append('"')
+                  .Append(",\"next\":\"").Append(CommandCatalog.JsonStr(s.Next)).Append("\"}");
+            }
+            sb.Append("],\"issues\":[")
+              .Append(verdict == "ok" || verdict == "package-only"
+                    ? ""
+                    : string.Join(",", SplitIssues(reason).Select(x => "\"" + CommandCatalog.JsonStr(x) + "\"")))
+              .Append("]");
+            sb.Append(",\"notes\":[")
+              .Append(string.Join(",", FreeNotes.Select(x => "\"" + CommandCatalog.JsonStr(x) + "\"")))
+              .Append("]}");
+            Console.WriteLine(sb.ToString());
+        }
+        return code;
+    }
+
+    /// <summary>issues 段：人类串按"；"回切，免得两处各判一遍结论。</summary>
+    private static string[] SplitIssues(string reason) =>
+        reason.Split('；', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     /// <summary>统一行格式，方便人和机器一样好切：阶段号 + 状态 + 结论 + 下一步。</summary>
     private static void Line(int stage, string state, string verdict, string next)
     {
+        if (_json)
+        {
+            Stages.Add((stage, state, verdict, next));
+            return;
+        }
         var sb = new StringBuilder();
         sb.Append($"[doctor] 阶段{stage} · [{state}] · {verdict}");
         if (!string.IsNullOrWhiteSpace(next)) sb.Append($"  → 下一步：{next}");

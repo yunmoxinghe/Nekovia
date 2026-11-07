@@ -53,7 +53,7 @@
     <DefaultLanguage>zh-CN</DefaultLanguage>
     <Platforms>x64;arm64</Platforms>
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
-    <Version>1.0.4</Version>
+    <Version>1.0.8</Version>
 
     <!--
       ★ Native AOT —— 官方对"可执行文件/CLI"的推荐发布形态

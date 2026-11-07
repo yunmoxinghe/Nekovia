@@ -142,7 +142,7 @@ internal static class AppServiceChannel
         }
 
         if (resp.Status != AppServiceResponseStatus.Success)
-            return new Reply(ExitCodes.ServerError, $"响应状态异常: {resp.Status}");
+            return new Reply(ExitCodes.ServerError, StatusHint(resp.Status, cmd));
 
         if (resp.Message.TryGetValue("error", out object? err))
             return new Reply(ExitCodes.ServerError, err?.ToString() ?? "(服务端给了空 error)");
@@ -150,12 +150,47 @@ internal static class AppServiceChannel
         return new Reply(ExitCodes.Ok,
             resp.Message.TryGetValue("out", out object? outText) ? outText?.ToString() ?? "" : "");
     }
+
+    /// <summary>
+    /// 应答状态不是 Success 时的人话原文。
+    /// 【为什么要展开】以前这里只回一句 <c>响应状态异常: Failure</c>，读的人无从判起。
+    ///   成员名现读投影元数据为证（<c>Microsoft.Windows.SDK.NET.dll</c> 里的
+    ///   <c>Windows.ApplicationModel.AppService.AppServiceResponseStatus</c>）：
+    ///   Success / Failure / ResourceLimitsExceeded / Unknown / RemoteSystemUnavailable /
+    ///   MessageSizeTooLarge / AppUnavailable / … —— 这几件事形态完全不同，
+    ///   合并成一句"异常"就是把取证成本转嫁给下一个人。
+    ///   实测踩过：<c>logs</c> 回过一次 Status=Failure（内核日志流那 12s 里主应用没能把应答发回来），
+    ///   同时 doctor 全绿 —— 只给"异常"两个字就只能重跑碰运气。
+    /// </summary>
+    private static string StatusHint(AppServiceResponseStatus s, string cmd)
+    {
+        // AppUnavailable 这个成员本身要 19041+（清单最低 17763 ⇒ CA1416 只认显式版本闸，
+        // switch 的 when 子句不算），所以提到外面判。
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041) &&
+            s == AppServiceResponseStatus.AppUnavailable)
+            return $"主应用此刻不可用（没在跑且激活被拒）：{cmd} —— 先打开一次 ClashUWP 前台，或跑 doctor 看激活形态";
+
+        return s switch
+        {
+            AppServiceResponseStatus.Failure =>
+                $"主应用没把这条请求的应答发回来（Status=Failure；常见于请求送出时进程正在退出/被挂起，" +
+                $"或 handler 没走到 SendResponseAsync）：{cmd} —— 先原样重跑一次；仍失败就跑 doctor，" +
+                "或改用文件回路 LocalState\\debug-cmd.txt 对照（它不依赖 IPC 通路）",
+            AppServiceResponseStatus.ResourceLimitsExceeded =>
+                $"主应用被后台任务资源上限掐住了，请求没跑完：{cmd} —— 稍等再试；连续出现说明前台进程正被系统限流",
+            AppServiceResponseStatus.MessageSizeTooLarge =>
+                $"应答超出 AppService 消息上限（{cmd}）—— 少要点行：logtail 的行数上限 400，conf 是整份配置 dump",
+            _ => $"应答状态异常（{s}）：{cmd} —— 见 --help 的退出码表；反复出现先跑 doctor，再用文件回路对照",
+        };
+    }
 }
 
 /// <summary>
-/// 退出码 —— 与 --help 里那行说明、以及 CommandCatalog.JsonText() 的 exitCodes 同源。
+/// 退出码 —— 与 --help 里那行说明、以及 CommandCatalog.JsonText() 的 exitCodes 段同源。
 /// 【为什么单独成一个类型】自动化脚本判的是退出码，不是文案；
 /// 把数字集中在一处，改文案时不会把码表改漂。
+/// ★ 4 是"参数/包发现"一个桶（PackageNotFound 与 Usage 同码，历史上就这么定的），
+///   所以机器判读要看 --json 的 text/notes，别指望 4 能区分"没装包"和"写错参数"。
 /// </summary>
 internal static class ExitCodes
 {
