@@ -19,6 +19,9 @@ uwp-bridge.pdb
 
 # MSIX 打包工作区（Publish 每次都重生成，内含 .msix 与签名产物）
 AppPackages/
+# ★ MSBuild 打包时按架构/语言重算的中转目录（GenerateAppxPackageOnBuild 的副产品），
+#   与 AppPackages 同一性质：每次出包都变，不是源码。
+BundleArtifacts/
 
 # ★ 签名证书：私钥入库 = 任何人拿到都能签出可安装的包。绝不入库。
 #   需要时由证书生成步骤在本机重建（见 Docs/03 / AGENTS.md 的部署流程）。
@@ -31,6 +34,10 @@ build-log*.txt
 # ★【1.0.90】上面三条盖不住这条线新用的命名（clashuwp-build-1090.log / clashuwp-cli-publish-103.log）
 clashuwp-build-*.log
 clashuwp-cli-publish-*.log
+# ★【2026-11-07】这两个是 MSBuild 直接落在仓库根的固定名字（不带上面任何一条前缀模式）：
+#   msbuild.log 由 VS 的构建输出转储产生，build-debug.log 是 Debug 构建现场转储。
+build-debug.log
+msbuild.log
 
 # ★【1.0.90】VS "Associate with Store" 生成的关联文件：含保留名与本机商店账户绑定，
 #   换机/换账户就会漂，且不属于源码。要入库得先确认里面没有账户凭据引用。
