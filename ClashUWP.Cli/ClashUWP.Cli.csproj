@@ -38,6 +38,16 @@
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <AssemblyName>clashuwp-cli</AssemblyName>
     <RootNamespace>ClashUWP.Cli</RootNamespace>
+    <!--
+      ★ ApplicationIcon = 资源管理器/任务栏/alt-tab 看到的 <c>clashuwp-cli.exe</c> 自身图标
+        (csc /win32icon;AOT 与 apphost 两条产物链都吃它)。清单里的磁贴是<b>另一套</b>:
+        包身份/Start/通知走 manifest,exe 文件图标走这里,两者互不替代。
+        本工程清单把 AppListEntry 设成 none(官方 CLI 指南 4.2),Start 里没有入口,
+        更得靠这个图标——没有它,散在磁盘上的 exe 是通用白纸。
+        图由 <c>winapp manifest update-assets</c> 一并产出(见 ClashUWP.Cli\Assets\app.ico,
+        16/24/32/48/256 五档),不要手工换名字:winapp 见到同名 ico 会原地刷新而不是新建。
+    -->
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <DefaultLanguage>zh-CN</DefaultLanguage>
