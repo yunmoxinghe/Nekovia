@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 192 192">
+  <title>Blue cat mascot - StoreLogo multi-gradient palette</title>
+
+  <desc>Transparent cat with a vertical top-light to bottom-dark body gradient; the StoreLogo-mapped ear, tail, face gradients and geometry-derived facial shadow are unchanged.</desc>
+
+  <defs>
+    <linearGradient id="gBody" x1="96" y1="20" x2="96" y2="176" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#29C6FF"/>
+      <stop offset="0.18" stop-color="#24C2FF"/>
+      <stop offset="0.42" stop-color="#0A9FF3"/>
+      <stop offset="0.68" stop-color="#058BE3"/>
+      <stop offset="1" stop-color="#0489E1"/>
+    </linearGradient>
+    <linearGradient id="gTail" x1="36" y1="132" x2="18" y2="170" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#016CC6"/>
+      <stop offset="0.5" stop-color="#005CB2"/>
+      <stop offset="1" stop-color="#0053A6"/>
+    </linearGradient>
+    <linearGradient id="gEarRight" x1="0%" y1="0%" x2="0%" y2="100%" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#0A9FF3"/>
+      <stop offset="0.55" stop-color="#058BE3"/>
+      <stop offset="1" stop-color="#0386DF"/>
+    </linearGradient>
+        <linearGradient id="gFaceWhite" x1="0" y1="76" x2="0" y2="134" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FBFBFB"/>
+      <stop offset="0.5" stop-color="#EFEFEF"/>
+      <stop offset="1" stop-color="#E2E2E2"/>
+    </linearGradient>
+    <filter id="faceShadow" filterUnits="userSpaceOnUse" x="58" y="68" width="84" height="48" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="1.8" result="blur"/>
+      <feOffset in="blur" dx="0" dy="1" result="offsetBlur"/>
+      <feFlood flood-color="#013250" flood-opacity="0.28" result="shadowColor"/>
+      <feComposite in="shadowColor" in2="offsetBlur" operator="in" result="shadow"/>
+      <feMerge>
+        <feMergeNode in="shadow"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- 一个组包住全部内容，只负责把画面摆到画布正中；组内是原来的 48 格局部坐标。
+       两个渐变是 userSpaceOnUse，坐标跟着组一起平移，所以渐变方向/角度不受影响。 -->
+  <g id="artwork" transform="translate(5.61204, 0)">
+    <!-- Ear fills use the official right-side blue range; tail uses the lower-left dark range. -->
+    <g id="ears">
+      <path fill="url(#gEarRight)" d="M 41.9297 78.4921 L 48.38016 33.3389 C 49.58056 24.9361 50.40082 19.19428 55.50266 16.9571 C 58.41271 15.68097 62.40516 15.68097 65.31521 16.9571 C 67.44772 17.89233 68.56255 19.32142 70.00889 21.17581 C 77.98385 31.40011 85.96783 41.63598 93.94279 51.86028 Z"/>
+      <path fill="url(#gEarRight)" d="M 158.0703 78.4921 L 151.61984 33.3389 C 150.41944 24.9361 149.59918 19.19428 144.49734 16.9571 C 141.58729 15.68097 137.59484 15.68097 134.68479 16.9571 C 132.55228 17.89233 131.43745 19.32142 129.99111 21.17581 C 122.01615 31.40011 114.03217 41.63598 106.05721 51.86028 Z"/>
+    </g>
+
+    <!-- 尾巴：等粗描边带 + 圆头，下沿与身体底边是同一条网格线。 -->
+    <path id="tail" fill="none" stroke="url(#gTail)" stroke-width="12" stroke-linecap="round" d="M 60 170 L 36 170 C 24.95431 170 16 161.04569 16 150 C 16 142.85469 19.81198 136.25215 26 132.67949"/>
+
+    <!-- 身体：头拱 -> 右侧线 -> 右底角 -> 底边 -> 左底角 -> 左侧线 -> 头拱。 -->
+    <path id="body" fill="url(#gBody)" d="M 100 40 C 152.57143 40 157.06056 71.4239 158.0703 78.4921 L 170.69552 166.86863 C 171.38401 171.68809 167.64432 176 162.77592 176 L 37.22408 176 C 32.35568 176 28.61599 171.68809 29.30448 166.86863 L 41.9297 78.4921 C 42.93944 71.4239 47.42857 40 100 40 Z"/>
+
+    <g id="face" filter="url(#faceShadow)">
+      <circle id="eyeL" fill="url(#gFaceWhite)" cx="72" cy="84" r="8"/>
+      <path id="eyeR-cli" fill="none" stroke="url(#gFaceWhite)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M 133 77 L 123 84 L 133 91"/>
+      <path id="mouth" fill="none" stroke="url(#gFaceWhite)" stroke-width="2.5" stroke-linecap="round" d="M 92 101 H 108"/>
+    </g>
+  </g>
+</svg>
