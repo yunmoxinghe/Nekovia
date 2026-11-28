@@ -14,6 +14,8 @@ using Windows.Networking.Vpn;
 using Windows.Storage;
 using Windows.Storage.Streams;
 
+using ClashUWP.Backend;
+
 namespace ClashUWP.Vpn
 {
     /// <summary>
@@ -843,6 +845,16 @@ namespace ClashUWP.Vpn
             //   splitNote 必须进 RollingLog：这条功能最容易失败的形态是
             //   "用户写了名单、界面也存下了，但内核那份配置里根本没有这几行" ——
             //   静默不算失败，可查的静默才算把问题交给了用户（口径同上面 1.0.62 那行配置源）。
+            // ★【Docs/96 · A 臂】★ 采集时点必须在 <c>VpnChannel.Start</c> 之前。
+            //   一旦 Start 成功，0.0.0.0/0 的默认路由就可能是我们自己的 L3 接口，
+            //   那时再问"默认出口是谁"读到的是隧道自己（96 篇 §4.1.1）。
+            //   这里拿到的名字会走两条路落地：① 本次内核配置的顶层 <c>interface-name</c>
+            //   （<c>hub.ApplyConfig</c> → <c>dialer.DefaultInterface.Store</c>）；
+            //   ② 起桥之后的 <c>PATCH /configs</c>（常驻复用那一支不重跑 ApplyConfig）。
+            //   拿不到正证据时 <see cref="PhysicalEgress"/> 会自己降级成空名并出声，
+            //   Go 侧照旧退回接口枚举 —— 不在这里猜一张卡出来。
+            var egress = PhysicalEgress.Capture("首次启动");
+
             string mihomoConfig;
             string splitNote;
             string dnsNote;
@@ -856,7 +868,7 @@ namespace ClashUWP.Vpn
                 mihomoConfig = KernelConfig.Transform(rawConfig, split,
                     LocalSettings.DnsConfigEnabled ? _dnsConfig : null,
                     LocalSettings.Ipv6, _ipv6PoolEffective,
-                    out splitNote, out dnsNote);
+                    out splitNote, out dnsNote, egress.ForConfig);
                 // ★【1.0.138.6 · G9 验收】名单非空 ⇒ 在<b>本进程</b>跑一次只读归因探针。
                 //   【为什么只在非空时】空名单本功能整条不动配置（splitNote=无名单），没有可验的东西，
                 //     ⇒ 默认路径与 1.0.138.5 逐字相同，零额外动作。
@@ -884,12 +896,21 @@ namespace ClashUWP.Vpn
                 // 于是应用分流与 DNS 覆盖也一起关 —— 这一句把耦合写明，别让它成为"未知原因失效"。
                 mihomoConfig = rawConfig;
                 splitNote = "fakeIp=0 → 整份改写关闭，名单未注入";
-                dnsNote = "fakeIp=0 → 整份改写关闭，DNS 覆盖未应用";
+                // ★【Docs/96】改写器是 interface-name 的落地路径之一；它关着时这一格
+                //   只剩下起桥后的 PATCH（见 StartMihomoBridge 末尾），这里把话说清楚，
+                //   免得读日志的人以为"出口没绑"。
+                dnsNote = egress.ForConfig.Length > 0
+                    ? "fakeIp=0 → 整份改写关闭，DNS 覆盖未应用（interface-name 改由起桥后的 PATCH 落地）"
+                    : "fakeIp=0 → 整份改写关闭，DNS 覆盖未应用（物理出口未确定，不写 interface-name）";
                 _appSplitProbeNote = "(未跑：fakeIp=0 时本功能整条不动配置)";
             }
             _splitNote = splitNote;
             _dnsNote = dnsNote;
             RollingLog.Info("config", $"应用分流={splitNote}；DNS 覆盖={dnsNote}");
+            RollingLog.Info("egress",
+                egress.ForConfig.Length > 0
+                    ? $"物理出口写入内核配置 interface-name={egress.ForConfig}（{egress.Reason}）"
+                    : "物理出口未确定 ⇒ 本次不写 interface-name，Go 侧退回接口枚举（非权威）");
             // ★【1.0.75 · 空壳不拨号】改写完、落盘前，先问一句"这份配置有没有可用出站"。
             //   【为什么卡在 WriteEffectiveFile 之前】再往下一步就是写 config.kernel.yaml ——
             //   空配置一旦落盘，下一次热重载会把用户那份能用的正文覆盖掉（口径同 1.0.62
@@ -1157,6 +1178,9 @@ namespace ClashUWP.Vpn
 
                 _started = true;
                 System.Threading.Volatile.Write(ref s_sessionLive, 1);
+                // 【更新自愈】把"当前在连着"同步落盘：更新强杀时 Canceled 只有 29ms，
+                // 启动侧只能靠这个文件判断上次退出时是不是连接态。
+                UpdateRecovery.NoteSessionLive(true);
                 // ★ 1.0.26（T4）：以下计数全部改成 Interlocked.Exchange 归零，与写侧的
                 //   Interlocked.Increment/Add 同一口径。为什么值得改：这些字段在
                 //   <c>_started = true</c> 之后<b>立刻</b>可能被平台线程写（Encapsulate 只认
@@ -1289,7 +1313,10 @@ namespace ClashUWP.Vpn
                 //     —— 两条都是 Docs/21 的待验项，代码全写完、默认不动桥。
                 //   ★ 它是<b>尽力而为</b>：Start 内部订阅失败只进 channel=net-follow 日志，
                 //     绝不让"跟随网络"这个附加能力把整条连接拖垮（见 NetworkFollow.Start 的 catch）。
-                NetworkFollow.Start(BoundIfaceNow());
+                // ★【Docs/96 §4.1.7】基线必须与内核拿到的出口是<b>同一份记录</b>：
+                //   以前这里读 Go 侧 BoundInterface()（枚举出来的），与真正写进内核的
+                //   interface-name 可以不是一张卡 —— 基线一错，"绑定坏了没"整条判据都跟着错。
+                NetworkFollow.Start(PhysicalEgress.CurrentNameOr(BoundIfaceNow()));
 
                 // 步 9 · ★【1.0.66】通知中心那条常驻的"实时上下行"（对齐安卓 DynamicNotificationModule）。
                 //   放在最后：隧道、桥、两条看门狗都装好之后再发 —— 通知讲的是"隧道正在跑"这件事，
@@ -1461,6 +1488,7 @@ namespace ClashUWP.Vpn
                     _started = false;
                     // 这次 Connect 已经失败并主动请求收尾 ⇒ 不是"会话在跑"，deferral 不必为它攥着。
                     System.Threading.Volatile.Write(ref s_sessionLive, 0);
+                    UpdateRecovery.NoteSessionLive(false);
                     // ★【1.0.138.2 · 生命周期】弹前台必须<b>同步</b>排在这里：
                     //   ① 数据面闸已关、泵已摘、桥已收 —— 等用户点的时候不再往死内核里塞包；
                     //   ② 平台会话还在（收尾排在这次调用之后），<c>ActivateForeground</c> 才有对象可谈；
@@ -2373,6 +2401,7 @@ namespace ClashUWP.Vpn
             _started = false;
             // ★ 会话级开关同步落 0：S3 的 deferral 从这里起不再需要为这条会话攥着。
             System.Threading.Volatile.Write(ref s_sessionLive, 0);
+            UpdateRecovery.NoteSessionLive(false);
 
             // ★【1.0.89 · Docs/38 §十四】平台既然回调了 Disconnect，这条会话就"死过一次"了：
             //   下一次 Connect 是<b>全新建连</b>、不再算重连 ⇒ <see cref="AbortConnectionAttempt"/>
@@ -2593,6 +2622,10 @@ namespace ClashUWP.Vpn
                 $"Time={DateTime.Now:yyyy-MM-dd HH:mm:ss}\r\n" +
                 $"Bridge={_bridgeDiag}\r\n" +
                 $"BoundIface={s_boundIfaceSnapshot}\r\n" +
+                // ★【Docs/96 · A 臂】物理出口这一格是<b>我们自己的判定结果</b>（Start 前默认路由），
+                //   与上面 BoundIface（Go 枚举写进去的）分开印：两者不一致时，
+                //   正是"内核被钉在错卡上"证据链的第一环。
+                $"Egress={DescribeEgress()}\r\n" +
                 $"ResidentBridge={LocalSettings.ResidentBridge}\r\n" +
                 // ★【1.0.138 · Docs/76 §五】能力闸的结论进档案。判据行的本体只在
                 //   <see cref="PlatformCapability.CheckResult.Describe"/> 里有一份，
@@ -3094,6 +3127,22 @@ namespace ClashUWP.Vpn
                 var cts = new CancellationTokenSource();
                 s_pumpCts = cts;
                 _ = Task.Run(() => PumpLoop(channel, cts.Token));
+
+                // ★【Docs/96 · A 臂】起桥之后再拿<b>同一份出口记录</b>钉一次内核绑定。
+                //   两条路径的差别是实打实的：
+                //     · 冷启动：配置里的顶层 <c>interface-name</c> 已被 <c>hub.ApplyConfig</c>
+                //       落到 <c>dialer.DefaultInterface</c>，这一次 PATCH 只是复核（同值不产生副作用）；
+                //     · 常驻复用：这条路<b>不重跑 ApplyConfig</b>，而 Go 侧
+                //       <c>rebindInterface()</c> 刚把枚举结果写进去（可能是错的卡）——
+                //       这一次 PATCH 才是真正的修法（<c>configs.go:366-368</c> 的同一个 Store）。
+                //   失败只进 egress 日志，不拆会话：绑定没钉上最多退回今天的形态，
+                //   而"跟随出口"是附加能力，不该拿数据面去赌（口径同 NetworkFollow）。
+                string egressName = PhysicalEgress.CurrentName;
+                if (egressName.Length > 0)
+                    _ = RestoreInterfaceBindingAsync(calledStart ? "bridge-start" : "bridge-reuse");
+                else
+                    RollingLog.Warn("egress",
+                        "物理出口未确定 ⇒ 本次不 PATCH interface-name（内核绑定沿用 Go 侧枚举结果，非权威）");
             }
             catch (Exception ex)
             {
@@ -3342,6 +3391,28 @@ namespace ClashUWP.Vpn
         }
 
         /// <summary>
+        /// ★【Docs/96 · A 臂】物理出口的一行读数（写进 <c>dataface-plugin.txt</c> 的 <c>Egress=</c>）。
+        ///
+        /// ★ 与 <c>BoundIface=</c> 分开印是故意的：<c>BoundIface</c> 是 Go 侧枚举后 Store 的名字，
+        ///   <c>Egress</c> 是我们 Start 前按默认路由判定的名字。两者不一致 ⇒ 内核被钉在错卡上，
+        ///   这条读数就是那件事的第一份证据（96 篇 §5.4 的判据行）。
+        /// </summary>
+        private static string DescribeEgress()
+        {
+            try
+            {
+                if (!PhysicalEgress.HasCaptured)
+                    return "未采集";
+                PhysicalEgress.Reading r = PhysicalEgress.Current;
+                if (!r.Authoritative)
+                    return $"未知(非权威) reason={r.Reason} evidence={r.Detail}";
+                return $"{r.Name}|ifIndex={r.IfIndex}|gw={(r.Gateway.Length == 0 ? "-" : r.Gateway)}" +
+                       $"|source=pre-start-default-route|reason={r.Reason}";
+            }
+            catch { return "读数异常"; }
+        }
+
+        /// <summary>
         /// 请求桥重新探测并绑定物理网卡（G6 档 2 的动作臂）。
         /// ★ 立即返回、动作在后台线程：调用点是 <c>NetworkInformation</c> 的平台事件线程，
         ///   那里最多允许读属性 + 写日志，不允许等锁/等 native。
@@ -3393,6 +3464,12 @@ namespace ClashUWP.Vpn
                 }
                 lockTaken = true;
 
+                // ★【Docs/96 §4.1.7】换网这一支必须<b>重新采集</b>，并且名字与索引都要重算：
+                //   同一个友好名在拔插/重建后可能换了 IF_INDEX（名字没变、卡换了也是另一条网）。
+                //   采集放在 Start 之前 —— 不能等 Go 枚举完再去问"默认出口是谁"。
+                PhysicalEgress.Reading prevEgress = PhysicalEgress.Current;
+                var egress = PhysicalEgress.Capture($"网络变化:{reason}");
+
                 string before = BoundIfaceNow();
                 string cfg = s_lastBridgeConfig;
                 int mtu = s_lastBridgeMtu;
@@ -3423,13 +3500,22 @@ namespace ClashUWP.Vpn
 
                 string line = $"重绑（{reason}）结果={verdict} rc={rc} " +
                               $"bound={(before == after ? after : $"{before}→{after}")} " +
+                              $"egress={(egress.ForConfig.Length == 0 ? "(未确定)" : egress.ForConfig)} " +
+                              $"ifIndex={prevEgress.IfIndex}→{egress.IfIndex} " +
                               $"用时={sw.ElapsedMilliseconds}ms";
                 if (verdict == "已启动→已重绑")
                     RollingLog.Info("net-follow", line);
                 else
                     RollingLog.Warn("net-follow", line);
                 LogSession($"evt=net-rebind reason={reason} rc={rc} " +
-                           $"bound={before}->{after} ms={sw.ElapsedMilliseconds}");
+                           $"bound={before}->{after} egress={(egress.ForConfig.Length == 0 ? "-" : egress.ForConfig)} " +
+                           $"ifIndex={prevEgress.IfIndex}->{egress.IfIndex} ms={sw.ElapsedMilliseconds}");
+
+                // ★【Docs/96】Go 侧这一支只能写它自己枚举出来的名字（<c>rebindInterface</c>），
+                //   枚举错卡时内核就被钉在错卡上。刚采到的新出口才是权威 ⇒
+                //   重绑成立后用同一个 PATCH 把它盖回来；失败只记日志（附加能力，不拆会话）。
+                if (verdict == "已启动→已重绑" && egress.ForConfig.Length > 0)
+                    _ = RestoreInterfaceBindingAsync($"net-rebind:{reason}", egress.ForConfig);
             }
             catch (Exception ex)
             {
@@ -3445,23 +3531,31 @@ namespace ClashUWP.Vpn
         }
 
         /// <summary>
-        /// 热重载成功后把防自环绑定写回去（<c>PATCH /configs</c>）。
-        /// ★ 为什么用桥侧记录的名字而不是重新探测：那个名字是 Go 侧
-        ///   <c>detectDefaultInterface</c> 的输出，和 <c>iface.ResolveInterface</c> 的口径<b>同一套</b>；
-        ///   在 C# 里另写一份探测等于制造两套命名，出分歧时反而更难查。
-        /// ★ 调用点只有 TryHotReload 成功分支：PATCH 的 tun/端口等字段全都是"未提供 =
-        ///   沿用上次值"（configs.go:145-285 的 pointerOrDefault*），
-        ///   且 <c>listener.ReCreateTun</c> 对相同配置走 <c>Equal(LastTunConf)</c> 提前返回
-        ///   （listener/listener.go:509-514），所以这次 PATCH 只改 interface-name 一项。
+        /// 把防自环绑定写回内核（<c>PATCH /configs {"interface-name":…}</c>）。
+        ///
+        /// ★【Docs/96 · A 臂】名字的<b>唯一权威</b>换成了 <see cref="PhysicalEgress"/> 的启动前读数：
+        ///   Go 侧 <c>detectDefaultInterface</c> 是"枚举第一张有 IPv4 的 UP 卡"，不是默认出口判定；
+        ///   拿它当权威就会在多网卡机器上把错卡钉进内核（96 篇 §1.1.1）。
+        ///   所以这里的次序是：调用点显式给的名字 → 本次会话的物理出口记录 →
+        ///   桥侧 <c>BoundInterface()</c> → 上次快照（全都没有才留空并出声）。
+        ///   显式参数是给"换网重绑"用的：那一支刚重新采过，新旧记录只隔几毫秒。
+        ///
+        /// ★ 调用点：常驻复用的起桥后、换网重绑后、热重载成功后。
+        ///   PATCH 的 tun/端口等字段全都是"未提供 = 沿用上次值"（configs.go:145-285 的
+        ///   pointerOrDefault*），且 <c>listener.ReCreateTun</c> 对相同配置走
+        ///   <c>Equal(LastTunConf)</c> 提前返回（listener/listener.go:509-514），
+        ///   所以这一次 PATCH 只改 interface-name 一项。
         /// </summary>
-        internal static async Task RestoreInterfaceBindingAsync(string via)
+        internal static async Task RestoreInterfaceBindingAsync(string via, string? iface = null)
         {
-            string iface = BoundIfaceNow();
-            if (iface.Length == 0)
-                iface = s_boundIfaceSnapshot;
-            if (iface.Length == 0)
+            string name = iface ?? "";
+            if (name.Length == 0)
+                name = PhysicalEgress.CurrentName;
+            if (name.Length == 0)
+                name = BoundIfaceNow();
+            if (name.Length == 0)
             {
-                // 桥没绑上（探测失败）时无值可恢复：这本身就是要留档的证据，
+                // 三条来源都空 ⇒ 无值可恢复：这本身就是要留档的证据，
                 // 下一次连接时 Start 会再试一次，不能凭空编一个网卡名写进内核。
                 RollingLog.Warn("iface-bind", $"{via}: 无 bound_iface 可恢复，防自环绑定仍为空");
                 return;
@@ -3473,7 +3567,7 @@ namespace ClashUWP.Vpn
                     new System.Net.Http.HttpClientHandler { UseProxy = false });
                 http.Timeout = TimeSpan.FromSeconds(3);
 
-                string json = "{\"interface-name\":\"" + EscapeJson(iface) + "\"}";
+                string json = "{\"interface-name\":\"" + EscapeJson(name) + "\"}";
                 using var req = new System.Net.Http.HttpRequestMessage(
                     System.Net.Http.HttpMethod.Patch,
                     SessionReset.ControllerBase + "/configs")
@@ -3483,10 +3577,10 @@ namespace ClashUWP.Vpn
                 using System.Net.Http.HttpResponseMessage resp = await http.SendAsync(req);
                 int code = (int)resp.StatusCode;
                 if (code >= 200 && code < 300)
-                    RollingLog.Info("iface-bind", $"{via}: PATCH interface-name={iface} -> {code}");
+                    RollingLog.Info("iface-bind", $"{via}: PATCH interface-name={name} -> {code}");
                 else
-                    RollingLog.Warn("iface-bind", $"{via}: PATCH interface-name={iface} -> {code}");
-                LogSession($"evt=iface-bind via={via} iface={iface} code={code}");
+                    RollingLog.Warn("iface-bind", $"{via}: PATCH interface-name={name} -> {code}");
+                LogSession($"evt=iface-bind via={via} iface={name} code={code}");
             }
             catch (Exception ex)
             {

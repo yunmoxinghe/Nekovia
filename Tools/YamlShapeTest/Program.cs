@@ -13,6 +13,7 @@ using System.Text.Json;
 
 using ClashUWP.Backend;
 using ClashUWP.Backend.Mihomo;
+using ClashUWP.Frontend;
 using ClashUWP.Vpn;
 
 using Kind = ClashUWP.Backend.SelectionReplayPolicy.Kind;
@@ -160,6 +161,47 @@ internal static class Program
         //   恰好有一次订阅 Add"只能靠碰运气，而判据本身的三种形状（有会话 / 读不出 / 干净）
         //   全部是纯数据进、结论出。措辞也一起钉 —— 那几句话同时是 Docs/51/52/55/57 里的历史证据。
         SessionVocabularyShapes140();
+
+        // ★【1.0.141 · 状态通道】快照 + 修订号：重复幂等、乱序丢弃、Epoch 换代、断连收敛、
+        //   挂起恢复只认最后状态（靠 Age/Expired 判据）、内核可达与平台阶段正交。
+        StatusChannelShapes141();
+
+        // ★【1.0.154 · 宿主判据】旧判据"args 里出现 -ServerName 就算插件宿主"把 UI 进程
+        //   也认成宿主（平台给两只都带 -ServerName，区别只在值的第一段是 App 还是 VpnHost）。
+        //   这条判据写反了不抛异常，只会让后台注册、定时激活、CleanExit 三条链路静默消失 ——
+        //   所以必须用实测的两条命令行原样钉在离线夹具里。
+        HostArgShapes154();
+
+        // ★【1.0.155 · 会话证据 pid 语义】session-live.txt 里只有一个 Pid 时，
+        //   UI 进程写的那条会被当成宿主 pid（实测 "Live=0 Pid=25452" 覆盖插件 Live=1），
+        //   用户于是被误报"宿主仍在"。角色必须与写入者绑定，读侧只认 Role=Plugin。
+        SessionLiveShapes155();
+
+        // ★【1.0.156 · P1】config.yaml 解析缓存的失效判据：离线点节点只改 selection.txt，
+        //   只按 config 的 mtime 缓存会让界面永远显示旧选择 —— 必须把台账戳也进 key。
+        ConfigViewCacheShapes156();
+
+        // ★【1.0.156 · P3/P4】"读不出不产生边沿"与回填退避。两条在装机上都只表现为
+        //   "每 2 秒一声日志"，离线不钉住就只能等用户撞上。
+        PollEdgeShapes156();
+
+        // ★【1.0.157 · 第 1 批】三条纯逻辑判据（不碰设备、不碰内核、不碰网络）：
+        //   P1 切订阅"会重拨"的支不再白等 10 s 前台热重载；
+        //   P3 连接列表的 UI 签名必须看见"条数不变但内容变了"；
+        //   P6 revision 必须按"开始顺序"取号，迟到的旧读数不许覆盖新读数。
+        SwitchReloadPolicyShapes157();
+        KernelSignatureShapes157();
+        RevisionStartOrderShapes157();
+
+        // ★【1.0.158 · Docs/91 §五 A】"为安装更新退出宿主"的一次性请求判据。
+        //   漏判 ⇒ 按钮永远回"宿主仍在运行"；误判 ⇒ 宿主（单入口时连 UI 一起）自我消失。
+        //   两边都只在装机上表现为一句话，而且"复现一次更新被挡"要真装一次更新 ⇒ 只能离线钉。
+        QuitRequestShapes158();
+
+        // ★【Docs/96 · A 臂】物理出口落进内核配置的那一格。离线能钉的只有"装配形状"：
+        //   名字怎么写进 YAML（引号/空格）、顶层两行能不能一起落地（旧写法只落第一行）、
+        //   空名必须不写、同值必须幂等。真机上"这张卡对不对"只能由 Egress= 日志证明。
+        InterfaceNameShapes96();
 
         Console.WriteLine(_fail == 0 ? "ALL OFFLINE TESTS PASSED" : _fail + " FAIL");
         return _fail == 0 ? 0 : 1;
@@ -2547,40 +2589,66 @@ internal static class Program
         var t0 = new DateTime(2026, 10, 25, 10, 0, 0);
 
         // ① 档位归一：认不出来一律「关」，不"就近取一档"。
-        Check("自动: NormalizeHours 只认白名单；认不出来/越界一律=关（不就近取一档）",
-              SubscriptionAutoPolicy.NormalizeHours("6", null) == 6 &&
-              SubscriptionAutoPolicy.NormalizeHours(" 24 ", null) == 24 &&
-              SubscriptionAutoPolicy.NormalizeHours("0", null) == 0 &&
-              SubscriptionAutoPolicy.NormalizeHours("", null) == 0 &&
-              SubscriptionAutoPolicy.NormalizeHours(null, null) == 0 &&
-              SubscriptionAutoPolicy.NormalizeHours("1", null) == 0 &&
-              SubscriptionAutoPolicy.NormalizeHours("1000", null) == 0 &&
-              SubscriptionAutoPolicy.NormalizeHours("abc", null) == 0);
+        // ★【1.0.156】单位改成分钟：15 分钟档是新档；整数小时档（360/720/1440/4320）语义不变。
+        Check("自动: NormalizeMinutes 只认白名单；认不出来/越界一律=关（不就近取一档）",
+              SubscriptionAutoPolicy.NormalizeMinutes("15", null) == 15 &&
+              SubscriptionAutoPolicy.NormalizeMinutes(" 360 ", null) == 360 &&
+              SubscriptionAutoPolicy.NormalizeMinutes("0", null) == 0 &&
+              SubscriptionAutoPolicy.NormalizeMinutes("", null) == 0 &&
+              SubscriptionAutoPolicy.NormalizeMinutes(null, null) == 0 &&
+              SubscriptionAutoPolicy.NormalizeMinutes("6", null) == 0 &&     // 小时值不走新键
+              SubscriptionAutoPolicy.NormalizeMinutes("1", null) == 0 &&
+              SubscriptionAutoPolicy.NormalizeMinutes("1000", null) == 0 &&
+              SubscriptionAutoPolicy.NormalizeMinutes("abc", null) == 0);
+        Check("1.0.156 15 分钟档在表里，且 0<15<60 → 所有 >Off 的判据都成立（不会漏成「关」）",
+              SubscriptionAutoPolicy.IntervalMinutes.Contains(15) &&
+              SubscriptionAutoPolicy.IsOn(15) &&
+              SubscriptionAutoPolicy.IntervalMinutes[0] == SubscriptionAutoPolicy.Off);
         Check("自动: 关闭那一档永远排第一（默认值必须是「什么都不改」）",
-              SubscriptionAutoPolicy.IntervalHours[0] == 0 &&
-              !SubscriptionAutoPolicy.IsOn(0) && SubscriptionAutoPolicy.IsOn(6));
+              !SubscriptionAutoPolicy.IsOn(0) && SubscriptionAutoPolicy.IsOn(360));
 
         // ★【1.0.133】"关"从散着的 0 收成 Off 一处；出声边界同 SettingsParse：
         //   写了但被改掉才记一行，空值/缺键静默取默认。
         Check("1.0.133 Off == 0 且就是白名单第一格（搬家没改语义）",
               SubscriptionAutoPolicy.Off == 0 &&
-              SubscriptionAutoPolicy.IntervalHours[0] == SubscriptionAutoPolicy.Off &&
+              SubscriptionAutoPolicy.IntervalMinutes[0] == SubscriptionAutoPolicy.Off &&
               SubscriptionAutoPolicy.Label(SubscriptionAutoPolicy.Off) == "关闭");
 
         ClashUWP.Vpn.RollingLog.Clear();
-        int junk = SubscriptionAutoPolicy.NormalizeHours("abc", "appsettings");
-        int onWhitelist = SubscriptionAutoPolicy.NormalizeHours("12", "appsettings");
-        Check("1.0.133 NormalizeHours 认不出/不在档位 → 出声一行；在白名单 → 不出声",
-              junk == SubscriptionAutoPolicy.Off && onWhitelist == 12 &&
-              ClashUWP.Vpn.RollingLog.Count("appsettings", "subAutoHours") == 1,
-              "行数=" + ClashUWP.Vpn.RollingLog.Count("appsettings", "subAutoHours"));
+        int junk = SubscriptionAutoPolicy.NormalizeMinutes("abc", "appsettings");
+        int onWhitelist = SubscriptionAutoPolicy.NormalizeMinutes("720", "appsettings");
+        Check("1.0.156 NormalizeMinutes 认不出/不在档位 → 出声一行；在白名单 → 不出声",
+              junk == SubscriptionAutoPolicy.Off && onWhitelist == 720 &&
+              ClashUWP.Vpn.RollingLog.Count("appsettings", "subAutoMinutes") == 1,
+              "行数=" + ClashUWP.Vpn.RollingLog.Count("appsettings", "subAutoMinutes"));
 
         ClashUWP.Vpn.RollingLog.Clear();
-        int empty = SubscriptionAutoPolicy.NormalizeHours("", "appsettings");
+        int empty = SubscriptionAutoPolicy.NormalizeMinutes("", "appsettings");
         Check("1.0.133 空值（没表过态）→ 关，且不出声",
               empty == SubscriptionAutoPolicy.Off &&
               ClashUWP.Vpn.RollingLog.Lines.Count == 0,
               "记了 " + ClashUWP.Vpn.RollingLog.Lines.Count + " 行");
+
+        // ★【1.0.156】旧键兼容读入：已装机 settings.txt 里的 subAutoHours 必须还原成
+        //   同一个档位（6 小时还是 6 小时），绝不许因为"15 分钟档新增"而变成别的档。
+        Check("1.0.156 旧键 subAutoHours 折算：6→360 / 12→720 / 72→4320 / 0→0；非白名单仍是「关」",
+              SubscriptionAutoPolicy.LegacyHoursToMinutes("6", null) == 360 &&
+              SubscriptionAutoPolicy.LegacyHoursToMinutes("12", null) == 720 &&
+              SubscriptionAutoPolicy.LegacyHoursToMinutes("72", null) == 4320 &&
+              SubscriptionAutoPolicy.LegacyHoursToMinutes("0", null) == 0 &&
+              SubscriptionAutoPolicy.LegacyHoursToMinutes("15", null) == 0 &&
+              SubscriptionAutoPolicy.LegacyHoursToMinutes("1", null) == 0);
+        Check("1.0.156 两个键并存按行号判胜负：后写的赢（手工追加 subAutoHours=0 仍然有效）",
+              SubscriptionAutoPolicy.ResolveStored(2, "360", 1, "6", null) == 360 &&
+              SubscriptionAutoPolicy.ResolveStored(1, "360", 2, "0", null) == 0 &&
+              SubscriptionAutoPolicy.ResolveStored(2, "15", 3, "6", null) == 360 &&
+              SubscriptionAutoPolicy.ResolveStored(1, "360", 0, null, null) == 360 &&
+              SubscriptionAutoPolicy.ResolveStored(0, null, 1, "6", null) == 360 &&
+              SubscriptionAutoPolicy.ResolveStored(0, null, 0, null, null) == 0);
+        Check("1.0.156 LastLineOf 取最后一次出现的行号（大小写不敏感、跳过注释/空行）",
+              ClashUWP.Vpn.SettingsParse.LastLineOf(
+                  "# subAutoMinutes=15\nsubAutoMinutes=360\n\nSubAutoMinutes=15\n", "subAutoMinutes") == 4 &&
+              ClashUWP.Vpn.SettingsParse.LastLineOf("no such key\n", "subAutoMinutes") == 0);
 
         // ② ★★【1.0.122 · 口径换了】连着 VPN 也照样动手：判据里再没有"会话"这一项。
         //   现读 clash-verge-rev：自动与手动是同一个 feat::update_profile（timer.rs 到点只调它），
@@ -2589,12 +2657,12 @@ internal static class Program
         //   不重启内核、不断流。我们这一路本来就等价（FetchAsync(activate:true) + 写 profile
         //   那条照旧过 1.0.101 的写入闸）。证据逐条在 Docs/63 §四。
         Check("自动: ★ 到点就动手 —— 形参里没有会话状态（1.0.122 对齐 Verge，旧「会话中 Skip」已删）",
-              SubscriptionAutoPolicy.Decide(6, t0.AddHours(7), t0, false, true).ShouldRun &&
-              SubscriptionAutoPolicy.Decide(6, t0.AddHours(7), t0, false, true)
+              SubscriptionAutoPolicy.Decide(360, t0.AddHours(7), t0, false, true).ShouldRun &&
+              SubscriptionAutoPolicy.Decide(360, t0.AddHours(7), t0, false, true)
                   .Why.Contains("已过"));
         Check("自动: 切订阅进行中同样 Skip（两条流程叠在一起写 config.yaml 就是交叉写）",
-              !SubscriptionAutoPolicy.Decide(6, t0.AddHours(7), t0, true, true).ShouldRun &&
-              SubscriptionAutoPolicy.Decide(6, t0.AddHours(7), t0, true, true)
+              !SubscriptionAutoPolicy.Decide(360, t0.AddHours(7), t0, true, true).ShouldRun &&
+              SubscriptionAutoPolicy.Decide(360, t0.AddHours(7), t0, true, true)
                   .Why.Contains("切订阅"));
 
         // ③ 关闭 / 没有生效订阅 / 读不到上次时间 —— 三种"没有对象"，理由各不同
@@ -2603,36 +2671,48 @@ internal static class Program
               SubscriptionAutoPolicy.Decide(0, t0.AddYears(1), t0, false, true)
                   .Why == "自动更新=关闭");
         Check("自动: 没有生效订阅 → Skip（不许自己去拉「最近一份」）",
-              !SubscriptionAutoPolicy.Decide(6, t0.AddHours(7), t0, false, false).ShouldRun &&
-              SubscriptionAutoPolicy.Decide(6, t0.AddHours(7), t0, false, false)
+              !SubscriptionAutoPolicy.Decide(360, t0.AddHours(7), t0, false, false).ShouldRun &&
+              SubscriptionAutoPolicy.Decide(360, t0.AddHours(7), t0, false, false)
                   .Why.Contains("没有生效订阅"));
         Check("自动: ★ 上次拉取时间读不到 → Skip，不拿 DateTime.Now 猜一个",
-              !SubscriptionAutoPolicy.Decide(6, t0.AddHours(7), null, false, true).ShouldRun &&
-              SubscriptionAutoPolicy.Decide(6, t0.AddHours(7), null, false, true)
+              !SubscriptionAutoPolicy.Decide(360, t0.AddHours(7), null, false, true).ShouldRun &&
+              SubscriptionAutoPolicy.Decide(360, t0.AddHours(7), null, false, true)
                   .Why.Contains("不猜"));
 
         // ④ 到点判据：边界"正好到点"必须算到点（>=），差一分钟不算
         Check("自动: 没到点 → Skip 且把下次时间写进理由",
-              !SubscriptionAutoPolicy.Decide(6, t0.AddMinutes(359), t0, false, true).ShouldRun &&
-              SubscriptionAutoPolicy.Decide(6, t0.AddMinutes(359), t0, false, true)
+              !SubscriptionAutoPolicy.Decide(360, t0.AddMinutes(359), t0, false, true).ShouldRun &&
+              SubscriptionAutoPolicy.Decide(360, t0.AddMinutes(359), t0, false, true)
                   .Why.Contains("还没到点"));
         Check("自动: 正好到点 → Run（边界不吞一次）",
-              SubscriptionAutoPolicy.Decide(6, t0.AddHours(6), t0, false, true).ShouldRun);
+              SubscriptionAutoPolicy.Decide(360, t0.AddHours(6), t0, false, true).ShouldRun);
 
-        // ⑤ ★ 失败退避：按 6×2^(n-1) 加宽、48h 封顶；成功一次（n=0）回到正常间隔
+        // ⑤ ★ 失败退避：小时档仍是 6×2^(n-1)、48h 封顶；成功一次（n=0）回到正常间隔
         Check("自动: 退避序列 6→12→24→48→48（封顶，不指数爆炸）",
-              Shift(t0, 6, 1) == t0.AddHours(6 + 6) &&
-              Shift(t0, 6, 2) == t0.AddHours(6 + 12) &&
-              Shift(t0, 6, 3) == t0.AddHours(6 + 24) &&
-              Shift(t0, 6, 4) == t0.AddHours(6 + 48) &&
-              Shift(t0, 6, 9) == t0.AddHours(6 + 48));
+              Shift(t0, 360, 1) == t0.AddHours(6 + 6) &&
+              Shift(t0, 360, 2) == t0.AddHours(6 + 12) &&
+              Shift(t0, 360, 3) == t0.AddHours(6 + 24) &&
+              Shift(t0, 360, 4) == t0.AddHours(6 + 48) &&
+              Shift(t0, 360, 9) == t0.AddHours(6 + 48));
         Check("自动: 失败 0 次就是正常间隔（退避不是常态）",
-              Shift(t0, 6, 0) == t0.AddHours(6));
+              Shift(t0, 360, 0) == t0.AddHours(6));
         Check("自动: ★ 退避期间「没到点」是真的没到点 —— 一次 403 不能变成 5 分钟一次的骚扰",
-              !SubscriptionAutoPolicy.Decide(6, t0.AddHours(8), t0, false, true, 1).ShouldRun &&
-              SubscriptionAutoPolicy.Decide(6, t0.AddHours(8), t0, false, true, 1)
+              !SubscriptionAutoPolicy.Decide(360, t0.AddHours(8), t0, false, true, 1).ShouldRun &&
+              SubscriptionAutoPolicy.Decide(360, t0.AddHours(8), t0, false, true, 1)
                   .Why.Contains("退避中") &&
-              Shift(t0, 6, 1) == t0.AddHours(12));
+              Shift(t0, 360, 1) == t0.AddHours(12));
+
+        // ★【1.0.156】15 分钟档必须"精确落在 15"：到点、退避基数都不能被别的档的常量带跑。
+        Check("1.0.156 15 分钟档：到点时刻正好 +15 分钟（不是 +6 小时，也不是 +5 分钟）",
+              SubscriptionAutoPolicy.DueAt(t0, 15, 0) == t0.AddMinutes(15) &&
+              !SubscriptionAutoPolicy.Decide(15, t0.AddMinutes(14), t0, false, true).ShouldRun &&
+              SubscriptionAutoPolicy.Decide(15, t0.AddMinutes(15), t0, false, true).ShouldRun);
+        Check("1.0.156 15 分钟档的退避从 15 分钟起（不会一次失败就退到 6 小时后）",
+              Shift(t0, 15, 1) == t0.AddMinutes(15 + 15) &&
+              Shift(t0, 15, 2) == t0.AddMinutes(15 + 30) &&
+              Shift(t0, 15, 3) == t0.AddMinutes(15 + 60) &&
+              Shift(t0, 15, 10) == t0.AddMinutes(15 + 2880) &&
+              Shift(t0, 360, 1) == t0.AddHours(12));   // 小时档不受影响
 
         // ⑥ 关闭时"下次"必须是 null，界面那行必须写「关闭」而不是空白
         Check("自动: 关闭 → NextDueAt=null（不是「现在」）",
@@ -2640,13 +2720,18 @@ internal static class Program
               SubscriptionAutoPolicy.NextDueAt(t0, 0, 3) == null);
         Check("自动: 界面那行 —— 关闭写「关闭」、退避写清退避、正常写下次时间",
               SubscriptionAutoPolicy.StatusLine(0, null, 0) == "自动更新 关闭" &&
-              SubscriptionAutoPolicy.StatusLine(6, t0.AddHours(6), 0).Contains("下次 10-25 16:00") &&
-              SubscriptionAutoPolicy.StatusLine(6, t0.AddHours(12), 2).Contains("连续失败 2 次"),
-              SubscriptionAutoPolicy.StatusLine(6, t0.AddHours(12), 2));
+              SubscriptionAutoPolicy.StatusLine(360, t0.AddHours(6), 0).Contains("下次 10-25 16:00") &&
+              SubscriptionAutoPolicy.StatusLine(360, t0.AddHours(12), 2).Contains("连续失败 2 次"),
+              SubscriptionAutoPolicy.StatusLine(360, t0.AddHours(12), 2));
+        Check("1.0.156 档位标签：15 分钟档写「每 15 分钟 / 15m」，小时档照旧",
+              SubscriptionAutoPolicy.Label(15) == "每 15 分钟" &&
+              SubscriptionAutoPolicy.ShortLabel(15) == "15m" &&
+              SubscriptionAutoPolicy.Label(360) == "每 6 小时" &&
+              SubscriptionAutoPolicy.ShortLabel(360) == "6h");
     }
 
-    private static DateTime Shift(DateTime fetchedAt, int hours, int failStreak) =>
-        SubscriptionAutoPolicy.DueAt(fetchedAt, hours, failStreak);
+    private static DateTime Shift(DateTime fetchedAt, int minutes, int failStreak) =>
+        SubscriptionAutoPolicy.DueAt(fetchedAt, minutes, failStreak);
 
     // ── ★【1.0.122 · 通知点击的落点】────────────────────────────────────
 
@@ -3006,6 +3091,29 @@ internal static class Program
         return null;
     }
 
+    /// <summary>
+    /// 剥掉 XML 注释后的清单原文（读不到 ⇒ 空串，调用方按"读不到"报 detail）。
+    /// 【为什么判清单形状必须先过这里】<c>Package.appxmanifest</c> 的注释里存着臂 C 的整块历史
+    /// 原文，里面就写着第二个 &lt;Application Id="VpnHost"&gt; 和 AppListEntry="none" ——
+    /// 按原文 <c>Contains</c> 判"有没有隐藏入口"会假绿（Docs/47 §九 记过这条误读陷阱）。
+    /// </summary>
+    private static string StripXmlComments(string? xml)
+        => System.Text.RegularExpressions.Regex.Replace(
+               xml ?? string.Empty, "<!--.*?-->", " ",
+               System.Text.RegularExpressions.RegexOptions.Singleline);
+
+    /// <summary>非重叠出现次数（清单里数 &lt;Application&gt; 入口用）。</summary>
+    private static int CountOccurrences(string haystack, string needle)
+    {
+        int n = 0, at = 0;
+        while ((at = haystack.IndexOf(needle, at, StringComparison.Ordinal)) >= 0)
+        {
+            n++;
+            at += needle.Length;
+        }
+        return n;
+    }
+
     private static void PlatformGapShapes138()
     {
         const string selfPfn = "ClashUWP_qv6l5m2krxkp0";
@@ -3267,16 +3375,97 @@ internal static class Program
               $"act={LocalSettings.ActivityProbe} sample={LocalSettings.AppIdSample}");
 
         // ── ⑦ 前景激活的入口 Id 必须与清单逐字相同 ────────────────────────
-        string? manifest = ReadRepoFile(System.IO.Path.Combine("ClashUWP", "Package.appxmanifest"));
+        // ★【2026-11-10】判清单形状一律先剥 XML 注释：本文件的注释里存着臂 C 的历史原文
+        //   （含第二个 <Application Id="VpnHost"> 与 AppListEntry="none"），按原文 Contains
+        //   判会假绿 —— 这条陷阱 Docs/47 §九 记过一次，这次是它自己咬上来。
+        string manifest = StripXmlComments(
+            ReadRepoFile(System.IO.Path.Combine("ClashUWP", "Package.appxmanifest")));
         Check("1.0.138 ★ ForegroundActivation.AppEntryId 与清单里带 UI 的入口逐字相同" +
               "（ActivateForeground 第一参是 packageRelativeAppId，不是 URI）",
-              manifest != null &&
+              manifest.Length > 0 &&
               manifest.Contains("<Application Id=\"" + ForegroundActivation.AppEntryId + "\""),
-              manifest == null ? "读不到 ClashUWP/Package.appxmanifest" :
-                                 "AppEntryId=" + ForegroundActivation.AppEntryId);
-        Check("1.0.138 那个 Id 不是无头 VpnHost（拉错入口 = 界面弹不出来，插件侧等到超时）",
-              ForegroundActivation.AppEntryId != "VpnHost" &&
-              manifest != null && manifest.Contains("<Application Id=\"VpnHost\""));
+              manifest.Length == 0 ? "读不到 ClashUWP/Package.appxmanifest" :
+                                     "AppEntryId=" + ForegroundActivation.AppEntryId);
+        Check("1.0.138 那个 Id 不是无头宿主入口（拉错入口 = 界面弹不出来，插件侧等到超时）",
+              ForegroundActivation.AppEntryId != HostArgs.VpnHostApplicationId);
+
+        // ★★【2026-11-11 · 形状闸改回臂 C】用户指令「本机保留臂 C」「改回双入口，给我升级包」⇒
+        //   本树的 resting 形态就是两入口：可见的 App + 隐藏的 VpnHost 承载 vpnClient，
+        //   买回"关窗不断流"（Docs/53 §五 装机实证：界面 pid 与宿主 pid 是两个进程）。
+        //   商店那一维并没有消失：1.0.143.2 认证被拒（Policies 10.6.3 + 10.1.1.11，原文 Docs/89），
+        //   HeadlessAppBypass 豁免还没批 ⇒ 出商店上传包那趟要临时撤掉 VpnHost、把 vpnClient 挪回 App，
+        //   同时 Publisher 换成商店身份，出完两格一起改回（runbook 在 Docs/90 §四/§七）。
+        //   ⇒ 出商店包时本闸会红，那是预期的，别顺着红灯把臂 C 又撤一遍。
+        int appEntryCount = CountOccurrences(manifest, "<Application Id=");
+        int vpnHostAt = manifest.IndexOf(
+            "<Application Id=\"" + HostArgs.VpnHostApplicationId + "\"", StringComparison.Ordinal);
+        int noneAt = manifest.IndexOf("AppListEntry=\"none\"", StringComparison.Ordinal);
+        int bgTaskAt = manifest.IndexOf("Category=\"windows.backgroundTasks\"", StringComparison.Ordinal);
+        Check("2026-11-11 ★ 臂 C 形状：两个 <Application>，第二条是 VpnHost 且只有它带 AppListEntry=\"none\"",
+              appEntryCount == 2 && vpnHostAt > 0 && noneAt > vpnHostAt &&
+              CountOccurrences(manifest, "AppListEntry") == 1,
+              "入口数=" + appEntryCount + " VpnHost@" + vpnHostAt + " none@" + noneAt);
+        Check("2026-11-11 vpnClient 挂在 VpnHost 上而不是 App：Extension 带 Executable（臂 B 删它 ⇒" +
+              " 0x80080204）且 EntryPoint 与 Package 级 ActivatableClassId 逐字相同",
+              vpnHostAt > 0 && bgTaskAt > vpnHostAt &&
+              manifest.Contains("Executable=\"$targetnametoken$.exe\"") &&
+              manifest.Contains("EntryPoint=\"ClashUWP.Vpn.VpnBackgroundTask\"") &&
+              manifest.Contains("ActivatableClassId=\"ClashUWP.Vpn.VpnBackgroundTask\""),
+              "两处字符串必须一字不差，平台是纯清单驱动 LoadLibrary 取激活工厂");
+
+        // ★【2026-11-11】这条守卫与入口形状无关，两种形状下都对，别因为回到臂 C 就删它：
+        //   单入口那趟（商店临时版）vpnClient 与 UI 同进程，MarkCanceled 落进 update-cancel.txt 的
+        //   Role=Plugin + Pid 就是本进程自己，QuitForUpdate 第③段若照旧 OpenProcess 等它退出，
+        //   等到的是自己 ⇒ "断开并完全退出"永远回"宿主仍在运行"，更新入口被自己堵死。
+        string quitSrc = ReadRepoFile(
+            System.IO.Path.Combine("ClashUWP", "Backend", "QuitForUpdate.cs")) ?? "";
+        Check("2026-11-11 QuitForUpdate ③ 段：宿主 pid 等于本进程时按\"无外部宿主\"放行" +
+              "（单入口形态下插件活在 UI 进程里，等它就是等自己）",
+              quitSrc.Contains("pid == Environment.ProcessId") &&
+              quitSrc.IndexOf("pid == Environment.ProcessId", StringComparison.Ordinal) <
+              quitSrc.IndexOf("ProbeHost(pid)", StringComparison.Ordinal),
+              quitSrc.Length == 0 ? "读不到 ClashUWP/Backend/QuitForUpdate.cs"
+                                  : "守卫在 ③ 段 OpenProcess 轮询之前");
+
+        // ── ★【2026-11-11 · Docs/91 §五 A】宿主自己退：三处顺序都是判据，写反了不报错 ──
+        //   ① 请求必须<b>早于</b>发起断开：平台的 Disconnect 回调发生在这一次断开里面，晚写等于没写。
+        Check("2026-11-11 §五 A：quit-request 在要求断开之前落盘" +
+              "（晚写就赶不上插件的 Disconnect 收尾）",
+              quitSrc.Contains("UpdateRecovery.MarkQuitRequested()") &&
+              quitSrc.IndexOf("MarkQuitRequested", StringComparison.Ordinal) <
+              quitSrc.IndexOf("EnsureTornDownAsync", StringComparison.Ordinal),
+              quitSrc.Length == 0 ? "读不到 ClashUWP/Backend/QuitForUpdate.cs" : "顺序已核");
+
+        //   ② 删除权归<b>读取方</b>。UI 在 finally 里删会输给时序：① 段的"收到尾"判据是
+        //      连续两轮非 Connected，而 Disconnecting 也算非 Connected ⇒ 那一刻插件的
+        //      Disconnect 可能还没跑，请求已经被删 ⇒ 宿主继续挂起，第二次点又没有会话可断，
+        //      按钮被永久堵死（这正是本条要修的现场）。
+        Check("2026-11-11 §五 A：UI 侧不删 quit-request（删除权在读侧，抢删会把请求丢在时序里）",
+              !quitSrc.Contains("ClearQuitRequest"),
+              "QuitForUpdate.cs 里出现 ClearQuitRequest = UI 抢在插件之前删");
+
+        //   ③ 退出必须排在 Complete <b>之后</b>，且只能在主线程上调（App.cs:162-164 的顺序教训）。
+        string bgtaskSrc = ReadRepoFile(
+            System.IO.Path.Combine("ClashUWP", "Vpn", "VpnBackgroundTask.cs")) ?? "";
+        Check("2026-11-11 §五 A：先 Complete 全部 deferral，再检查退出请求" +
+              "（反过来平台把这拍记成\"任务被外部终止\"）",
+              bgtaskSrc.Contains("ExitHostIfQuitRequested(why)") &&
+              bgtaskSrc.IndexOf("d.Complete()", StringComparison.Ordinal) <
+              bgtaskSrc.IndexOf("ExitHostIfQuitRequested(why)", StringComparison.Ordinal),
+              bgtaskSrc.Length == 0 ? "读不到 ClashUWP/Vpn/VpnBackgroundTask.cs" : "顺序已核");
+
+        Check("2026-11-11 §五 A：Exit 经主线程调度，绝不在平台回调线程上直接调" +
+              "（官方对 CoreApplication.Exit 的限制，且 Window/Application.Current 带线程亲和）",
+              bgtaskSrc.Contains("CoreApplication.MainView?.Dispatcher") &&
+              bgtaskSrc.Contains("dispatcher.RunAsync") &&
+              bgtaskSrc.IndexOf("RunAsync", StringComparison.Ordinal) <
+              bgtaskSrc.IndexOf("ExitIfHeadless", StringComparison.Ordinal),
+              "ExitIfHeadless 必须只出现在 RunAsync 的委托里");
+
+        Check("2026-11-11 §五 A：只有插件宿主才自检退出（单入口形态下这段跑在 UI 进程里，" +
+              "在那里 Exit 等于把用户前台杀在 ②③ 判完之前）",
+              bgtaskSrc.Contains("if (!UpdateRecovery.IsPluginHost) return;"),
+              "闸必须早于 TakeQuitRequest");
 
         // ── ⑧ 数据面能力闸（PlatformCapability）：缺成员就不 Start，探针故障不拆连接 ──
         var allPresent = PlatformCapability.Check((t, m, n) => true, () => true);
@@ -3615,4 +3804,633 @@ internal static class Program
               none.Proof("") == "清单内无 Connected/Connecting",
               none.Proof(""));
     }
+
+    // ── ★【1.0.141 · 状态通道】快照 + 修订号 ────────────────────────────
+
+    /// <summary>
+    /// 把"一份状态"做成快照的判据钉死。这一组全部是<b>纯投影</b>（平台读数 + 内核快照 +
+    /// 时钟 + 序号进，快照出），不读文件、不碰 WinRT、不联网。
+    ///
+    /// 为什么值得存在：这四条（重复幂等 / 乱序丢弃 / 断连收敛 / 挂起恢复只认最后状态）
+    /// 在装机上分别需要"推送重发"、"推送乱序"、"真实会话断开"、"真实挂起再恢复"，
+    /// 没有一个能靠点几下按钮复现；而判据一旦写反，界面会长期停在错误状态且日志无痕
+    /// （1.0.96/1.0.99 的「状态永久停在上一句」就是这一族）。
+    /// </summary>
+    private static void StatusChannelShapes141()
+    {
+        DateTimeOffset t0 = new DateTimeOffset(2026, 11, 7, 12, 0, 0, TimeSpan.Zero);
+        StatusChannel.SubscriptionRef sub =
+            StatusChannel.MakeSubscription("sub-a", "星链机场", t0);
+
+        StatusChannel.PlatformReading connected =
+            StatusChannel.ReadPlatform("Connected", "sub-a", "ClashUWP", true);
+
+        StatusChannel.Snapshot s1 = StatusChannel.Project(connected, null, sub, 1, t0, 1000, "e1");
+        StatusChannel.Snapshot s1Dup = StatusChannel.Project(connected, null, sub, 1, t0, 1000, "e1");
+        StatusChannel.Snapshot s2 = StatusChannel.Project(connected, null, sub, 2, t0, 2000, "e1");
+
+        // ① 重复推送幂等：同一 Epoch + 同一 Revision 不覆盖已应用的那份。
+        Check("状态通道: 同一份快照重复到达 ⇒ 不接受（推送重发幂等）",
+              !StatusChannel.Accept(s1, s1Dup));
+        Check("状态通道: 拿到更新的 revision ⇒ 接受",
+              StatusChannel.Accept(s1, s2));
+
+        // ② 乱序丢弃：rev 1 在 rev 2 之后到，必须丢。
+        Check("状态通道: 乱序（已应用 rev2 后收到 rev1）⇒ 丢弃",
+              !StatusChannel.Accept(s2, s1));
+
+        // ③ Epoch 换代：新生产者（进程重启）无条件接受，旧序号作废。
+        StatusChannel.Snapshot otherEpoch =
+            StatusChannel.Project(connected, null, sub, 0, t0, 3000, "e2");
+        Check("状态通道: Epoch 改变 ⇒ 无条件接受（旧生产者的序号不再可比）",
+              StatusChannel.Accept(s2, otherEpoch));
+        Check("状态通道: 版本认不出 ⇒ 一律拒绝（不许把未来契约当现在读）",
+              !StatusChannel.Accept(null, otherEpoch with { SchemaVersion = 99 }));
+
+        // ④ 断连收敛：断开后不许还带着 Connected 的尾巴（订阅 id 必须清空、失败必须为空）。
+        StatusChannel.PlatformReading disconnected =
+            StatusChannel.ReadPlatform("Disconnected", "sub-a", "ClashUWP", true);
+        StatusChannel.Snapshot sd =
+            StatusChannel.Project(disconnected, null, sub, 3, t0, 2100, "e1");
+        Check("状态通道: 断连后 Phase=Disconnected、且不再携带订阅 id",
+              sd.Phase == StatusChannel.ConnectionPhase.Disconnected &&
+              sd.ConnectedSubId.Length == 0);
+        Check("状态通道: 断开态不因内核缺席报失败（内核不在是正常状态，不是红灯）",
+              sd.Failure == null);
+        Check("状态通道: 断连快照的旧连接态不会被读出来（LegacyStatusText 跟着 Phase 走）",
+              StatusChannel.LegacyStatusText(sd) == "Disconnected",
+              StatusChannel.LegacyStatusText(sd));
+
+        // ⑤ 挂起恢复只认最后状态：靠单调时间戳算 Age，墙钟被改也不影响；
+        //    过期就强制重取（不再回放旧增量）。
+        Check("状态通道: Age 用单调时间戳（1000→6000 = 5000ms）",
+              StatusChannel.AgeMs(1000, 6000) == 5000);
+        Check("状态通道: 单调时间戳倒退 ⇒ Age 夹到 0，不出现负值",
+              StatusChannel.AgeMs(6000, 1000) == 0);
+        Check("状态通道: 超过阈值判过期（挂起恢复/断线后必须重取快照，不重放）",
+              StatusChannel.Expired(s1, 6000, 4000) &&
+              !StatusChannel.Expired(s1, 3000, 4000));
+        Check("状态通道: 增量 revision 必须严格大于快照基线才接受（先订阅再取快照的时序）",
+              !StatusChannel.AcceptIncrement(s2, "e1", 2) &&
+              StatusChannel.AcceptIncrement(s2, "e1", 3) &&
+              !StatusChannel.AcceptIncrement(s2, "e2", 3));
+
+        // ⑥ 三条轴正交：平台说 Connected 不等于代理可用；内核不可达必须单独标出来。
+        KernelView.Snapshot kfail = KernelView.Snapshot.Failed("回环超时");
+        StatusChannel.Snapshot sk =
+            StatusChannel.Project(connected, kfail, sub, 4, t0, 7000, "e1");
+        Check("状态通道: 平台 Connected + 内核不可达 ⇒ Phase 仍是 Connected、KernelReachable=false",
+              sk.Phase == StatusChannel.ConnectionPhase.Connected && !sk.KernelReachable);
+        Check("状态通道: 上面的组合必须报 Transient（可重试），而不是把 Connected 当成绿",
+              sk.Failure != null &&
+              sk.Failure.Category == StatusChannel.FailureCategory.Transient &&
+              sk.Failure.Retryable);
+
+        // ⑦ 错误词表：Profile缺失 = 没配置（不可重试、建议重建），读不出 = 可重试。
+        StatusChannel.PlatformReading missing =
+            StatusChannel.ReadPlatform("Profile缺失", "", "", false);
+        Check("状态通道: Profile缺失 ⇒ NotConfigured / RecreateProfile（不是可重试的闪烁）",
+              missing.Failure != null &&
+              missing.Failure.Category == StatusChannel.FailureCategory.NotConfigured &&
+              missing.Failure.Action == StatusChannel.SuggestedAction.RecreateProfile);
+        StatusChannel.PlatformReading unreadable =
+            StatusChannel.ReadPlatform("状态读不出", "", "ClashUWP", true);
+        Check("状态通道: 状态读不出 ⇒ Unknown + Unavailable + Retry（不猜成断开）",
+              unreadable.Phase == StatusChannel.ConnectionPhase.Unknown &&
+              unreadable.Quality == StatusChannel.DataQuality.Unavailable &&
+              unreadable.Failure != null && unreadable.Failure.Retryable);
+
+        Check("状态通道: VpnManagementErrorStatus=ProfileNotFound ⇒ 建议重建 profile",
+              StatusChannel.Failures.FromVpnError("ProfileNotFound").Action
+                  == StatusChannel.SuggestedAction.RecreateProfile);
+        Check("状态通道: AlreadyConnected ⇒ Conflict（与进行中的会话撞了，不是配置坏）",
+              StatusChannel.Failures.FromVpnError("AlreadyConnected").Category
+                  == StatusChannel.FailureCategory.Conflict);
+        Check("状态通道: 不认识的枚举名 ⇒ InternalBug + 可重试（不许报成安全）",
+              StatusChannel.Failures.FromVpnError("SomeFutureStatus").Category
+                  == StatusChannel.FailureCategory.InternalBug);
+
+        // ⑧ 显示名不是 id：SubId 原样、显示名只进 DisplayArg。
+        Check("状态通道: 订阅 SubId 与显示名分两格（重名订阅不能靠名字当身份）",
+              sub.SubId == "sub-a" && sub.DisplayKey == "subscription.name" &&
+              sub.DisplayArg == "星链机场");
+        Check("状态通道: 没名字时走 unnamed 键，不把 id 伪装成名字",
+              StatusChannel.MakeSubscription("sub-a", "", null).DisplayKey
+                  == "subscription.unnamed");
+
+        // ⑨ 对外 JSON 只带机器码，不带异常原文/人读句子。
+        string json = StatusChannel.ToJson(sk);
+        Check("状态通道: JSON 带 phase/quality/kernelReachable/failure 等结构化字段",
+              json.Contains("\"phase\":\"Connected\"") &&
+              json.Contains("\"kernelReachable\":false") &&
+              json.Contains("\"code\":\"kernel.unreachable\""));
+        Check("状态通道: JSON 不含人读异常文本字段（错误只进日志）",
+              !json.Contains("\"message\"") && !json.Contains("\"error\""));
+    }
+
+    /// <summary>
+    /// 【1.0.154 · 插件宿主判据】实测两种命令行形态必须判对。
+    /// 两条原文取自本机 <c>app.log</c>（2026-11-07）：UI 进程与 vpnClient 宿主都带
+    /// <c>-ServerName</c>，唯一的区别是值的第一段（清单 <c>&lt;Application Id&gt;</c>）。
+    /// 旧判据只问"有没有这个参数"，于是 UI 也被当成宿主，
+    /// <c>BackgroundRefresh.Start()</c> / 定时激活 / <c>CleanExit</c> 三处一起失效。
+    /// </summary>
+    private static void HostArgShapes154()
+    {
+        const string uiArgs =
+            "-ServerName:App.AppXz00vnenkc87fg47v3xv0vq5sn5fnac7n.mca";
+        const string hostArgs =
+            "-ServerName:VpnHost.AppX678ngvjh9atxbqysjts920mek3b0xjjm.mca";
+
+        Check("宿主判据: UI 进程（值首段 App）⇒ 不是宿主（这才是 1.0.152 的回归点）",
+              !HostArgs.IsVpnHost(new[] { uiArgs }));
+        Check("宿主判据: 插件宿主（值首段 VpnHost）⇒ 是宿主",
+              HostArgs.IsVpnHost(new[] { hostArgs }));
+
+        // 大小写与引号：平台目前给的是无引号原样，但 WinRT/命令行两种呈现都见过。
+        Check("宿主判据: 键与值大小写不同也认得（SERVERNAME / VPNHOST）",
+              HostArgs.IsVpnHost(new[]
+              {
+                  "-SERVERNAME:VPNHOST.AppX678ngvjh9atxbqysjts920mek3b0xjjm.mca"
+              }));
+        Check("宿主判据: 整个参数被引号包住（\"-ServerName:VpnHost…\"）⇒ 是宿主",
+              HostArgs.IsVpnHost(new[]
+              {
+                  "\"-ServerName:VpnHost.AppX678ngvjh9atxbqysjts920mek3b0xjjm.mca\""
+              }));
+        Check("宿主判据: 键值分成两个参数 ⇒ 仍是宿主",
+              HostArgs.IsVpnHost(new[]
+              {
+                  "-ServerName", "VpnHost.AppX678ngvjh9atxbqysjts920mek3b0xjjm.mca"
+              }));
+        Check("宿主判据: 斜杠形态 /ServerName:VpnHost… ⇒ 是宿主",
+              HostArgs.IsVpnHost(new[]
+              {
+                  "/ServerName:VpnHost.AppX678ngvjh9atxbqysjts920mek3b0xjjm.mca"
+              }));
+        Check("宿主判据: AppService 命名形态 …!VpnHost ⇒ 仍归一成 VpnHost",
+              HostArgs.IsVpnHost(new[] { "-ServerName:App.AppXz00vnenk!VpnHost" }));
+
+        // 多参数：UI 那一条先出现、宿主那一条后出现，不能因为"先看到 App"就提前放弃。
+        Check("宿主判据: 同一次启动里先有 App 再有 VpnHost ⇒ 命中任意一条即为宿主",
+              HostArgs.IsVpnHost(new[] { uiArgs, hostArgs }));
+
+        // 安全回退：没有参数 / 只有参数名没有值 / 键名不同 / 值不是 VpnHost。
+        Check("宿主判据: 无参数（null）⇒ 回退成普通 UI", !HostArgs.IsVpnHost(null));
+        Check("宿主判据: 空数组 ⇒ 回退成普通 UI", !HostArgs.IsVpnHost(new string[0]));
+        Check("宿主判据: 只有 -ServerName 没有值 ⇒ 不当宿主",
+              !HostArgs.IsVpnHost(new[] { "-ServerName" }));
+        Check("宿主判据: 其它键名（-Something:VpnHost…）⇒ 不当宿主",
+              !HostArgs.IsVpnHost(new[]
+              {
+                  "-Something:VpnHost.AppX678ngvjh9atxbqysjts920mek3b0xjjm.mca"
+              }));
+        Check("宿主判据: 不认识的 ServerName 值 ⇒ 不当宿主",
+              !HostArgs.IsVpnHost(new[] { "-ServerName:SomeOther.AppX123" }));
+
+        // 应用 id 的归一化（判据只认首段，显示名/包族哈希都不参与身份）。
+        Check("宿主判据: ApplicationIdOf(VpnHost.AppX…mca) == VpnHost",
+              HostArgs.ApplicationIdOf(
+                  "VpnHost.AppX678ngvjh9atxbqysjts920mek3b0xjjm.mca") == "VpnHost");
+        Check("宿主判据: ApplicationIdOf(x!VpnHost) == VpnHost",
+              HostArgs.ApplicationIdOf("x!VpnHost") == "VpnHost");
+        Check("宿主判据: ApplicationIdOf(\"\") == \"\"（不抛）",
+              HostArgs.ApplicationIdOf("").Length == 0);
+    }
+
+    /// <summary>
+    /// 【1.0.155 · 会话证据】pid 必须绑定写入者角色。
+    /// 现象：前台 UI 进程也调 <c>NoteSessionLive</c>，把插件写下的 <c>Live=1</c> 覆盖成
+    /// <c>Live=0 Pid=UI</c>；文件里只有一个 Pid，读侧分辨不出它属于谁，
+    /// <c>QuitForUpdate</c> 于是把 UI 进程当成"宿主仍在"，把用户堵在退出流程里。
+    /// 这四条判据在装机上只会表现为"用户被堵住 / 误放行"，必须离线钉死。
+    /// </summary>
+    private static void SessionLiveShapes155()
+    {
+        // 插件宿主写下的形态（1.0.155 起带 Role）。
+        string plugin = SessionLiveRecord.Format(
+            true, SessionLiveRecord.PluginRole,
+            new DateTime(2026, 11, 8, 10, 0, 0), "1.0.154.0", 1234);
+        // UI 进程写下的形态：同样的 Live/Pid 形状，但角色是 UI。
+        string ui = SessionLiveRecord.Format(
+            false, SessionLiveRecord.UiRole,
+            new DateTime(2026, 11, 8, 10, 0, 1), "1.0.154.0", 25452);
+        // 旧格式：本次修复之前的文件，没有 Role 字段（可能是 UI 覆盖后的产物）。
+        string legacy = "Live=0\r\nTime=2026-11-08 10:00:00.000\r\nVersion=1.0.154.0\r\nPid=25452\r\n";
+
+        // ① 只有 UI 写过 ⇒ 不返回 pid（"不返回"= Source 不是 Trusted 且 Pid=0）。
+        HostPidEvidence onlyUi = SessionLiveRecord.ReadHostPid(ui, "");
+        Check("会话证据: 只有 UI 写过的记录 ⇒ 不可信、不返回 pid",
+              onlyUi.Source == HostPidSource.Untrusted && onlyUi.Pid == 0);
+
+        // ② 插件写过后 UI 再写：UI 落自己的文件，宿主那份不被覆盖，仍读得到插件 pid。
+        Check("会话证据: 角色决定文件（插件写 session-live.txt / UI 写 session-ui.txt）",
+              SessionLiveRecord.FileFor(SessionLiveRecord.PluginRole)
+                  == SessionLiveRecord.PluginFile &&
+              SessionLiveRecord.FileFor(SessionLiveRecord.UiRole)
+                  == SessionLiveRecord.UiFile &&
+              SessionLiveRecord.PluginFile != SessionLiveRecord.UiFile);
+        HostPidEvidence afterUi = SessionLiveRecord.ReadHostPid(plugin, "");
+        Check("会话证据: 插件写过后 UI 再写不覆盖宿主 pid（仍读到插件 pid=1234）",
+              afterUi.Source == HostPidSource.Trusted && afterUi.Pid == 1234);
+
+        // ③ 旧格式（无角色字段）⇒ 一律不可信：既不当"宿主还活着"，也不放行退出。
+        HostPidEvidence old = SessionLiveRecord.ReadHostPid(legacy, "");
+        Check("会话证据: 旧格式（无 Role）⇒ 不可信（不返回 pid，也不当成没有宿主）",
+              old.Source == HostPidSource.Untrusted && old.Pid == 0);
+
+        // ④ 宿主写完退出后：pid 仍在文件里，读侧能拿到（由 OpenProcess 判 Gone/Alive）。
+        HostPidEvidence trusted = SessionLiveRecord.ReadHostPid(plugin, "");
+        Check("会话证据: 宿主写完退出后仍能读到宿主 pid（来源=Trusted）",
+              trusted.Source == HostPidSource.Trusted && trusted.Pid == 1234);
+
+        // ⑤ 兜底与优先级：会话文件缺失时用取消文件的插件角色；不可信不冒充"没有"。
+        string cancelTrusted =
+            "Time=2026-11-08 10:00:00.000\r\nReason=ServicingUpdate\r\nSessionLive=True\r\n" +
+            "Version=1.0.154.0\r\nRole=Plugin\r\nPid=5678\r\n";
+        Check("会话证据: 会话文件缺失时，取消文件里的插件 pid 可用",
+              SessionLiveRecord.ReadHostPid("", cancelTrusted) is { Source: HostPidSource.Trusted, Pid: 5678 });
+        Check("会话证据: 两份都缺 ⇒ None（本安装以来插件没启动过）",
+              SessionLiveRecord.ReadHostPid("", "").Source == HostPidSource.None);
+        Check("会话证据: 旧的取消文件（无 Role）同样不可信",
+              SessionLiveRecord.ReadHostPid(
+                  "", "Time=x\r\nPid=5678\r\n").Source == HostPidSource.Untrusted);
+        Check("会话证据: 会话文件不可信但取消文件可信时，取取消文件的可信 pid",
+              SessionLiveRecord.ReadHostPid(ui, cancelTrusted) is
+                  { Source: HostPidSource.Trusted, Pid: 5678 });
+
+        // ⑥ 会话态（prevLive）也只认插件角色，避免 UI 写的 Live=0 被当成宿主会话态。
+        (bool pluginLive, DateTime pluginTime) = SessionLiveRecord.ReadSessionState(plugin);
+        (bool uiLive, DateTime uiTime) = SessionLiveRecord.ReadSessionState(ui);
+        Check("会话证据: ReadSessionState 只采信插件写的 Live",
+              pluginLive && pluginTime == new DateTime(2026, 11, 8, 10, 0, 0));
+        Check("会话证据: UI 写的 Live 不被当成宿主会话态",
+              !uiLive && uiTime == DateTime.MinValue);
+
+        // ⑦ 同一文件里 Live 与 Pid 同属一个写入者（Format 把 Role 与两者写在一起）。
+        Check("会话证据: 格式含 Role/Live/Pid，且 Live 与 Pid 出自同一次写入",
+              plugin.Contains("Role=Plugin") && plugin.Contains("Live=1") && plugin.Contains("Pid=1234"));
+    }
+
+    // ── ★【1.0.156 · P1】config.yaml 解析缓存的失效判据 ─────────────────
+
+    private static void ConfigViewCacheShapes156()
+    {
+        ConfigNodeView.ResetCache();
+
+        var view = new ConfigNodeView.View(
+            true, "", Array.Empty<KernelView.Group>(), "note-1");
+        var key = new ConfigNodeView.CacheKey(
+            ConfigTicks: 100, ConfigSize: 471_900, SelectionTicks: 200, SelectionSize: 12);
+        ConfigNodeView.StoreCache(key, view);
+
+        Check("P1 缓存: 戳完全不变 ⇒ 命中同一份视图",
+              ReferenceEquals(ConfigNodeView.TryCacheHit(key), view));
+
+        // 离线态点节点：config.yaml 一个字都没动，只有 selection.txt 的 mtime 变了。
+        var selectionTouched = new ConfigNodeView.CacheKey(
+            ConfigTicks: 100, ConfigSize: 471_900, SelectionTicks: 201, SelectionSize: 12);
+        Check("P1 缓存: 台账 mtime 变（离线点节点）⇒ 必须失效",
+              ConfigNodeView.TryCacheHit(selectionTouched) == null);
+
+        var configSizeTouched = new ConfigNodeView.CacheKey(
+            ConfigTicks: 100, ConfigSize: 471_901, SelectionTicks: 200, SelectionSize: 12);
+        Check("P1 缓存: config 的 size 变 ⇒ 失效",
+              ConfigNodeView.TryCacheHit(configSizeTouched) == null);
+
+        var configTouched = new ConfigNodeView.CacheKey(
+            ConfigTicks: 101, ConfigSize: 471_900, SelectionTicks: 200, SelectionSize: 12);
+        Check("P1 缓存: config 的 mtime 变 ⇒ 失效",
+              ConfigNodeView.TryCacheHit(configTouched) == null);
+
+        ConfigNodeView.ResetCache();
+        Check("P1 缓存: ResetCache 之后旧 key 一定 miss",
+              ConfigNodeView.TryCacheHit(key) == null);
+    }
+
+    // ── ★【1.0.156 · P3/P4】读不出不产生边沿 / 回填退避 ─────────────────
+
+    private static void PollEdgeShapes156()
+    {
+        const StatusChannel.ConnectionPhase unknown = StatusChannel.ConnectionPhase.Unknown;
+        const StatusChannel.ConnectionPhase connected = StatusChannel.ConnectionPhase.Connected;
+        const StatusChannel.ConnectionPhase connecting = StatusChannel.ConnectionPhase.Connecting;
+
+        // ① P3：读不出（Unknown）不是"隧道断了"。
+        Check("P3 边沿: Unknown ⇒ 平台不可读", !PollEdgePolicy.PlatformReadable(unknown));
+        Check("P3 边沿: Unknown 时 subId 从非空变空也不算边沿",
+              !PollEdgePolicy.IsSessionEdge(unknown, "sub-a", ""));
+        Check("P3 边沿: 可读且 subId 没变 ⇒ 无边沿",
+              !PollEdgePolicy.IsSessionEdge(connected, "sub-a", "sub-a"));
+        Check("P3 边沿: 可读且 subId 变了 ⇒ 有边沿",
+              PollEdgePolicy.IsSessionEdge(connected, "sub-a", "sub-b"));
+
+        // ② P4：adopt 的边沿 + 退避。
+        long now = 1000;
+        long retryAt = now + 60_000;
+        Check("P4 回填: 同一条 connectedSub 失败后，退避窗口内不再试",
+              !PollEdgePolicy.AdoptDue(connected, "sub-a", "sub-b", false,
+                                       "sub-a", now, retryAt));
+        Check("P4 回填: 退避到点后允许重试",
+              PollEdgePolicy.AdoptDue(connected, "sub-a", "sub-b", false,
+                                      "sub-a", retryAt, retryAt));
+        Check("P4 回填: connectedSub 变了（真边沿）⇒ 立刻试，不等退避",
+              PollEdgePolicy.AdoptDue(connected, "sub-c", "sub-b", false,
+                                      "sub-a", now, retryAt));
+        Check("P4 回填: 读不出 ⇒ 不试",
+              !PollEdgePolicy.AdoptDue(unknown, "sub-a", "sub-b", false, "", now, 0));
+        Check("P4 回填: 切换窗口 ⇒ 让路",
+              !PollEdgePolicy.AdoptDue(connecting, "sub-a", "sub-b", true, "", now, 0));
+        Check("P4 回填: 已经一致 / 没有隧道 ⇒ 不试",
+              !PollEdgePolicy.AdoptDue(connected, "sub-a", "sub-a", false, "", now, 0) &&
+              !PollEdgePolicy.AdoptDue(connected, "", "sub-b", false, "", now, 0));
+
+        // ③ 退避档：单调不减、封顶 30 分钟、首档不许回到"每 2 秒"。
+        bool monotonic = true;
+        long prev = 0;
+        for (int streak = 1; streak <= 8; streak++)
+        {
+            long d = PollEdgePolicy.AdoptRetryDelayMs(streak);
+            if (d < prev) monotonic = false;
+            prev = d;
+        }
+        Check("P4 退避: 间隔单调不减", monotonic);
+        Check("P4 退避: 首档 2 分钟（不再每 2 秒刷 Warn）",
+              PollEdgePolicy.AdoptRetryDelayMs(1) == 2 * 60 * 1000L);
+        Check("P4 退避: 封顶 30 分钟",
+              PollEdgePolicy.AdoptRetryDelayMs(9) == 30 * 60 * 1000L);
+    }
+
+    // ── ★【1.0.157 · P1】切订阅：会重拨的支不再白等前台热重载 ──────────────
+
+    /// <summary>
+    /// P1 的判据表：<b>会重拨</b>的那一支（<c>TornDown</c>）跳过修改段的
+    /// <c>ReloadActiveConfigAsync</c>；不重拨的支（<c>Refused</c> / <c>AlreadyTarget</c> /
+    /// <c>NoSession</c> / <c>SessionStateUnknown</c>）照旧热重载。
+    ///
+    /// 为什么必须离线钉：这条判据写反的两种代价都不会自己报错 ——
+    ///   · 把 TornDown 判成"要热重载"：切换慢回 21 s（实测 01:20:55→01:21:16），
+    ///     其中 10 s 是那次注定被重拨覆盖的 <c>PUT /configs</c>；
+    ///   · 把不重拨的支判成"跳过"：新订阅正文落了盘却没有热重载，而隧道又没被拆，
+    ///     用户看到的是"切了订阅但节点/规则没变"（这条更糟，所以三支必须逐支断言）。
+    /// ★ <c>Refused</c> 在 <c>VpnSession.SwitchSubscriptionAsync</c> 里根本到不了修改段
+    ///   （拆不干净就整段停手），但判据仍要求它"保留"：出口一旦重排，语义不能靠位置来保证。
+    /// </summary>
+    private static void SwitchReloadPolicyShapes157()
+    {
+        Check("P1: TornDown（会重拨）⇒ 跳过修改段的前台热重载",
+              !SwitchReloadPolicy.NeedsForegroundReload(VpnProfileSetup.SwitchSeat.TornDown));
+        Check("P1: Refused（整段停手、不重拨）⇒ 必须保留热重载判据",
+              SwitchReloadPolicy.NeedsForegroundReload(VpnProfileSetup.SwitchSeat.Refused));
+        Check("P1: AlreadyTarget（已在目标订阅、不重拨）⇒ 必须保留热重载",
+              SwitchReloadPolicy.NeedsForegroundReload(VpnProfileSetup.SwitchSeat.AlreadyTarget));
+        // 另两支同样不重拨：不能因为"顺手"就把它们也划进跳过支。
+        Check("P1: NoSession（没有会话可重拨）⇒ 保留热重载",
+              SwitchReloadPolicy.NeedsForegroundReload(VpnProfileSetup.SwitchSeat.NoSession));
+        Check("P1: SessionStateUnknown（读不出、不重拨）⇒ 保留热重载",
+              SwitchReloadPolicy.NeedsForegroundReload(VpnProfileSetup.SwitchSeat.SessionStateUnknown));
+    }
+
+    // ── ★【1.0.157 · P3】连接列表的 UI 签名 ────────────────────────────
+
+    /// <summary>
+    /// 旧签名只比 <c>Connections.Count</c>：条数不变、但换了一条连接（或同一位置换了目标/链路）
+    /// 时签名相同 ⇒ <c>MainComponent</c> 不调用 <c>_setSnap</c> ⇒ 连接页停在旧内容。
+    /// 这一组把"条数不变但内容变"的四列（Id / Network / Target / Chain）逐列钉住，
+    /// 同时钉住"字节数不进签名"（否则每拍都在变，整页重渲染，正好是槽位化要避免的）。
+    /// </summary>
+    private static void KernelSignatureShapes157()
+    {
+        var providers = Array.Empty<MihomoController.ProviderInfo>();
+
+        KernelView.Snapshot Make(IReadOnlyList<KernelView.Conn> conns) => new(
+            true, "", "rule", "info", "",
+            Array.Empty<KernelView.Group>(), conns, providers);
+
+        var a = new KernelView.Conn("id-1", "api.example.com", "节点 A", 0, 0, "tcp");
+        var b = new KernelView.Conn("id-2", "cdn.example.com", "节点 B", 0, 0, "udp");
+
+        string baseSig = KernelSignature.Build(Make(new[] { a, b }));
+        Check("P3 签名: 同一份连接列表 ⇒ 签名相同",
+              KernelSignature.Build(Make(new[] { a, b })) == baseSig);
+
+        // 条数不变、内容变：四列各变一次，签名都必须跟着变。
+        Check("P3 签名: 条数不变但 Id 变 ⇒ 签名必须变",
+              KernelSignature.Build(Make(new[]
+              {
+                  new KernelView.Conn("id-9", "api.example.com", "节点 A", 0, 0, "tcp"), b
+              })) != baseSig);
+        Check("P3 签名: 条数不变但 Target 变 ⇒ 签名必须变",
+              KernelSignature.Build(Make(new[]
+              {
+                  new KernelView.Conn("id-1", "api2.example.com", "节点 A", 0, 0, "tcp"), b
+              })) != baseSig);
+        Check("P3 签名: 条数不变但 Chain 变 ⇒ 签名必须变",
+              KernelSignature.Build(Make(new[]
+              {
+                  new KernelView.Conn("id-1", "api.example.com", "节点 C", 0, 0, "tcp"), b
+              })) != baseSig);
+        Check("P3 签名: 条数不变但 Network 变 ⇒ 签名必须变",
+              KernelSignature.Build(Make(new[]
+              {
+                  new KernelView.Conn("id-1", "api.example.com", "节点 A", 0, 0, "udp"), b
+              })) != baseSig);
+        Check("P3 签名: 条数不变但顺序变 ⇒ 签名必须变",
+              KernelSignature.Build(Make(new[] { b, a })) != baseSig);
+
+        Check("P3 签名: 条数变 ⇒ 签名必须变",
+              KernelSignature.Build(Make(new[] { a })) != baseSig);
+
+        // 字节数刻意不进签名：只变 Upload/Download 时必须仍是同一签名。
+        Check("P3 签名: 只变上下行字节 ⇒ 签名不变（不按每拍整页重渲染）",
+              KernelSignature.Build(Make(new[]
+              {
+                  new KernelView.Conn("id-1", "api.example.com", "节点 A", 999, 888, "tcp"),
+                  new KernelView.Conn("id-2", "cdn.example.com", "节点 B", 777, 666, "udp")
+              })) == baseSig);
+    }
+
+    // ── ★【1.0.157 · P6】revision 按"开始顺序"取号 ─────────────────────
+
+    /// <summary>
+    /// 取号从"读完时"挪到"读开始时"：同一拍里若 A 先开始、B 后开始，而 B 先读完落地，
+    /// A 晚读完回来时拿到的号必须<b>更小</b>，于是 <c>StatusChannel.Accept</c> 丢掉它，
+    /// 不会用更旧的数据覆盖 B（1.0.141 的 Accept 只认严格更新的 revision）。
+    /// 这里用真实的 <c>NextRevision</c> 与 <c>Project</c> 复刻这条时序 ——
+    /// 装机上要撞出"先开始后完成"只能靠 3 秒轮询与慢端点，离线能把顺序直接排出来。
+    /// </summary>
+    private static void RevisionStartOrderShapes157()
+    {
+        DateTimeOffset t0 = new DateTimeOffset(2026, 11, 8, 12, 0, 0, TimeSpan.Zero);
+        StatusChannel.SubscriptionRef sub =
+            StatusChannel.MakeSubscription("sub-a", "星链机场", t0);
+        StatusChannel.PlatformReading connected =
+            StatusChannel.ReadPlatform("Connected", "sub-a", "ClashUWP", true);
+
+        // A 先开始读，B 后开始读 ⇒ B 的票更大（"开始顺序"）。
+        long revA = StatusChannel.NextRevision();
+        long revB = StatusChannel.NextRevision();
+        Check("P6: 后开始的那一轮拿到更大的 revision（取号是开始顺序）", revB > revA);
+
+        StatusChannel.Snapshot sa =
+            StatusChannel.Project(connected, null, sub, revA, t0, 1000, "e1");
+        StatusChannel.Snapshot sb =
+            StatusChannel.Project(connected, null, sub, revB, t0, 2000, "e1");
+
+        // 乱序：B（后开始）先读完并落地；A（先开始）晚回来 —— 必须被丢弃。
+        Check("P6: 后开始的 B 先落地 ⇒ 接受", StatusChannel.Accept(null, sb));
+        Check("P6: 先开始但后完成的 A 回来 ⇒ 丢弃，不覆盖 B 的更新数据",
+              !StatusChannel.Accept(sb, sa));
+
+        // 对照：若沿用"完成顺序"取号（A 晚完成 ⇒ 拿到更大的号），Accept 会收下它 ——
+        // 这正是 P6 要消灭的覆盖路径。
+        Check("P6 对照: 完成顺序取号时迟到的 A 会被接受（旧行为的危害）",
+              StatusChannel.Accept(sb, sa with { Revision = revB + 1 }));
+    }
+
+    // ── ★【1.0.158 · Docs/91 §五 A】「为安装更新退出宿主」的一次性请求 ────
+
+    /// <summary>
+    /// 【1.0.158 · §五 A】<c>quit-request.txt</c> 的判读。
+    /// 现场：断开后平台只把 vpnClient 宿主<b>挂起</b>，而 <c>QuitForUpdate</c> ③ 段等的是 pid 消失
+    ///   （<c>OpenProcess</c> 对挂起进程照样成功）⇒ 按钮永远回"宿主仍在运行，请稍等再点一次"。
+    ///   官方对"挂起多久会被终止"没有任何承诺，所以出路只有让<b>宿主自己</b> Exit；
+    ///   而"该退"这个决定是 UI 做的 ⇒ 中间那份握手必须双向可靠：
+    ///   漏判 = 按钮继续堵死；误判 = 宿主在用户毫无预期的时刻自我消失，
+    ///   单入口形态下更是 UI 直接自杀在 ②③ 判完之前。两种后果装机都只表现为一句话，只能离线钉。
+    /// </summary>
+    private static void QuitRequestShapes158()
+    {
+        var t0 = new DateTime(2026, 11, 11, 12, 0, 0);
+        const int uiPid = 4000;
+        const int hostPid = 7516;
+        string fresh = QuitRequestRecord.Format(uiPid, t0, "1.0.158.0");
+
+        Check("退出请求: 新鲜且来自别的进程 ⇒ 放行宿主自退",
+              QuitRequestRecord.Evaluate(fresh, hostPid, t0.AddSeconds(5)) == QuitRequestVerdict.Requested,
+              fresh.Replace("\r\n", "|"));
+
+        // TTL 上界内外各一分钟之差，就是"退"与"不退"。跨过 20s 的等收尾上限是硬要求
+        //（GracefulTeardown.WaitSeconds=20），所以这里量两端。
+        Check("退出请求: 恰好 TTL 上界 ⇒ 仍放行；超一秒 ⇒ 过期不放行",
+              QuitRequestRecord.Evaluate(fresh, hostPid,
+                  t0.AddSeconds(QuitRequestRecord.TtlSeconds)) == QuitRequestVerdict.Requested &&
+              QuitRequestRecord.Evaluate(fresh, hostPid,
+                  t0.AddSeconds(QuitRequestRecord.TtlSeconds + 1)) == QuitRequestVerdict.Expired);
+        Check("退出请求: TTL 必须盖住等收尾的上限（20 s）+ 平台调度余量，否则请求自己先过期",
+              QuitRequestRecord.TtlSeconds > GracefulTeardownWaitSeconds + 10,
+              $"Ttl={QuitRequestRecord.TtlSeconds}");
+
+        // 单入口形态：写请求的那个进程就是宿主。这条判据与清单形状无关，是 IsPluginHost 之外的第二道闸。
+        Check("退出请求: 写入者就是本进程 ⇒ Self（绝不据此自杀）",
+              QuitRequestRecord.Evaluate(fresh, uiPid, t0.AddSeconds(1)) == QuitRequestVerdict.Self);
+
+        // 时钟倒挂（改系统时间 / NTP 回拨）：未来的时间戳不许读成"新鲜"。
+        Check("退出请求: 时间戳来自未来 ⇒ 按过期处置（不猜时钟，宁可什么都不做）",
+              QuitRequestRecord.Evaluate(fresh, hostPid, t0.AddSeconds(-1)) == QuitRequestVerdict.Expired);
+
+        // 角色：只有 UI 写的才算请求。宿主自己写的、旧格式（没有 Role）一律不认。
+        Check("退出请求: Role 不是 UI（含无 Role 的旧文件）⇒ None",
+              QuitRequestRecord.Evaluate(
+                  "Role=Plugin\r\nTime=2026-11-11 12:00:00.000\r\nPid=4000\r\n",
+                  hostPid, t0.AddSeconds(1)) == QuitRequestVerdict.None &&
+              QuitRequestRecord.Evaluate(
+                  "Time=2026-11-11 12:00:00.000\r\nPid=4000\r\n",
+                  hostPid, t0.AddSeconds(1)) == QuitRequestVerdict.None);
+
+        Check("退出请求: 缺 / 坏 / 零 Pid ⇒ None（认不出请求者就无法判是不是自己）",
+              QuitRequestRecord.Evaluate("Role=UI\r\nTime=2026-11-11 12:00:00.000\r\n", hostPid, t0)
+                  == QuitRequestVerdict.None &&
+              QuitRequestRecord.Evaluate("Role=UI\r\nPid=abc\r\n", hostPid, t0) == QuitRequestVerdict.None &&
+              QuitRequestRecord.Evaluate("Role=UI\r\nPid=0\r\n", hostPid, t0) == QuitRequestVerdict.None);
+
+        Check("退出请求: 空文本 / null / 只有空白 ⇒ None（普通断开，行为与改动前逐字一致）",
+              QuitRequestRecord.Evaluate("", hostPid, t0) == QuitRequestVerdict.None &&
+              QuitRequestRecord.Evaluate(null, hostPid, t0) == QuitRequestVerdict.None &&
+              QuitRequestRecord.Evaluate("   \r\n ", hostPid, t0) == QuitRequestVerdict.None);
+
+        Check("退出请求: Time 读不出来 ⇒ 过期处置（不凭一份不知道多旧的请求杀进程）",
+              QuitRequestRecord.Evaluate("Role=UI\r\nTime=昨天\r\nPid=4000\r\n", hostPid, t0)
+                  == QuitRequestVerdict.Expired);
+
+        // 落盘格式：Time 必须是不变文化。用当前区域格式写，中文系统上读回来就是"永远过期"。
+        DateTime written = default;
+        bool roundTrip = DateTime.TryParse(
+            SessionLiveRecord.Field(fresh, "Time"),
+            System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None, out written);
+        Check("退出请求: Format 三件套齐全 + Time 用不变文化（跨语言往返不丢）",
+              roundTrip && written == t0 &&
+              fresh.Contains("Role=" + QuitRequestRecord.RequesterRole) &&
+              fresh.Contains($"Pid={uiPid}") && fresh.Contains("Version=1.0.158.0"),
+              fresh.Replace("\r\n", "|"));
+    }
+
+    /// <summary>
+    /// ★【Docs/96 · A 臂】顶层 <c>interface-name</c> 的装配形状（离线能钉的全部）。
+    ///
+    /// 【为什么这组判据值得存在】mihomo <c>executor.ApplyConfig</c> <b>无条件</b>执行
+    ///   <c>dialer.DefaultInterface.Store(general.Interface)</c>：配置里缺这一格 = 空串 =
+    ///   把启动前绑好的物理出口清掉。于是"这一行到底写没写进去、写成什么形状"直接决定
+    ///   数据面走物理卡还是落回隧道；而它错了在本机只表现为"国内网站全死"，看不出根因。
+    ///   ★ 真机上"选的这张卡对不对"离线钉不了，那一条由 <c>Egress=…</c> 与
+    ///   <c>PATCH interface-name</c> 的日志证明（96 篇 §5.4）。
+    /// </summary>
+    private static void InterfaceNameShapes96()
+    {
+        const string Pool6 = "fdfe:dcba:9876::/64";
+        const string Head = "mode: rule\nmixed-port: 7890\n";
+
+        static bool HasLine(string yaml, string exact)
+        {
+            foreach (string l in yaml.Replace("\r\n", "\n").Split('\n'))
+                if (l == exact) return true;
+            return false;
+        }
+
+        // ① 有名字 ⇒ 顶层补一行，值带双引号（引号是为了带空格/非 ASCII 的友好名不拆行）
+        string a0 = KernelConfig.Transform(Head, null, null, 0, Pool6, out _, out _, "WLAN");
+        Check("iface-name: 顶层补 interface-name（带引号）",
+              HasLine(a0, "interface-name: \"WLAN\""), a0.Replace("\n", "|"));
+
+        // ② ★ 顶层两行必须一起落地：旧写法"改一格就 return"，改完 ipv6 就把这一行跳过
+        string a1 = KernelConfig.Transform(Head, null, null, 1, Pool6, out _, out _, "WLAN");
+        Check("iface-name: ipv6 与 interface-name 同时落地",
+              HasLine(a1, "ipv6: false") && HasLine(a1, "interface-name: \"WLAN\""),
+              a1.Replace("\n", "|"));
+
+        // ③ 出口没确定（降级口）⇒ 一个字节不加；让 Go 退回枚举，而不是拿空串冒充"已绑定"
+        string a2 = KernelConfig.Transform(Head, null, null, 0, Pool6, out _, out _, "");
+        Check("iface-name: 未确定出口 ⇒ 不写这一格",
+              !a2.Contains("interface-name", StringComparison.Ordinal), a2.Replace("\n", "|"));
+
+        // ④ 幂等：同一份出口再改写一次，不许出现第二行、也不许把引号改掉
+        string a3 = KernelConfig.Transform(a0, null, null, 0, Pool6, out _, out _, "WLAN");
+        Check("iface-name: 同值幂等（不重复插入）", a3 == a0, a3.Replace("\n", "|"));
+
+        // ⑤ 带空格的友好名：引号必须包住整串，否则 YAML 会把一行读成两截
+        string a4 = KernelConfig.Transform(Head, null, null, 0, Pool6, out _, out _, "以太网 2");
+        Check("iface-name: 带空格的友好名不拆行",
+              HasLine(a4, "interface-name: \"以太网 2\""), a4.Replace("\n", "|"));
+
+        // ⑥ 订阅原文已有一格：同值认下（不改写），不同值钉成本次出口
+        string subSame = Head + "interface-name: WLAN\n";
+        string a5 = KernelConfig.Transform(subSame, null, null, 0, Pool6, out _, out _, "WLAN");
+        Check("iface-name: 订阅原文同值（无引号）⇒ 认下不改",
+              HasLine(a5, "interface-name: WLAN"), a5.Replace("\n", "|"));
+
+        string subOther = Head + "interface-name: \"以太网\"\n";
+        string a6 = KernelConfig.Transform(subOther, null, null, 0, Pool6, out _, out _, "WLAN");
+        Check("iface-name: 订阅原文是别的卡 ⇒ 钉成本次出口",
+              HasLine(a6, "interface-name: \"WLAN\"") && !a6.Contains("\"以太网\"", StringComparison.Ordinal),
+              a6.Replace("\n", "|"));
+    }
+
+    /// <summary>
+    /// <c>GracefulTeardown.WaitSeconds</c> 的副本。夹具 link 的是纯数据文件，
+    /// <c>GracefulTeardown</c> 整个带 WinRT，拉不进来 —— 但"退出请求的 TTL 必须盖得住等收尾的上限"
+    /// 这一条判据值得钉：它漂了就是"请求自己先过期"，装机上表现为按钮又回到永远等不到。
+    /// 现抄现比，改动时这里会红。
+    /// </summary>
+    private const int GracefulTeardownWaitSeconds = 20;
 }

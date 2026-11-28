@@ -245,7 +245,20 @@ namespace ClashUWP.Backend.Mihomo
             // ★【1.0.125 · 读数诚实性】本轮失败到底是<b>"问不到"</b>（超时/取消）还是
             //   <b>"问到并被拒绝"</b>。UI 分档措辞的唯一依据就在这个布尔上 ——
             //   不许再从 <see cref="Error"/> 那段人读文本里嗅异常名（文本一改判据就静默失效）。
-            bool QueryTimedOut = false)
+            bool QueryTimedOut = false,
+            // ★【1.0.141 · 状态通道】这份数据新不新。Fresh=本轮内核真的答了；
+            //   Stale=来自配置视图或轻量读沿用的旧组表；Unavailable=这一轮什么都没有。
+            //   ★ 与 <see cref="Ok"/> 不重复：Ok 说"内核答话了"，Quality 说"其中哪些字段是这轮的"。
+            StatusChannel.DataQuality Quality = StatusChannel.DataQuality.Unavailable,
+            // ★【1.0.156 · P1】单端点失败不再被放大成"整颗内核不可达"。
+            //   <see cref="Ok"/> 只表示<b>活性</b>（<c>/configs</c> 答话了）；这两项分别表示
+            //   "组表可用"（本轮 <c>/proxies</c> 成功，或轻量读沿用的是缓存）与
+            //   "连接/流量可用"（本轮 <c>/connections</c> 成功）。
+            //   ★ 消费侧必须按字段选文案：<c>/proxies</c> 挂掉不等于内核没在跑，
+            //   把整页画成"未连接"是替内核撒一句谎（口径同 <see cref="Ok"/> 那条注释）。
+            bool GroupsValid = false,
+            bool TrafficValid = false
+        )
         {
             internal static Snapshot Failed(string error) => new(
                 false, error, "", "", "",
@@ -265,11 +278,31 @@ namespace ClashUWP.Backend.Mihomo
         internal static bool IsNoAnswer(Exception ex) =>
             ex is TaskCanceledException or OperationCanceledException or TimeoutException;
 
+        // ★【1.0.141 · 状态通道】轻量读沿用的组/提供方缓存。
+        private static IReadOnlyList<Group> _lastGroups = Array.Empty<Group>();
+        private static IReadOnlyList<MihomoController.ProviderInfo> _lastProviders =
+            Array.Empty<MihomoController.ProviderInfo>();
+        private static long _lastFullMono;
+
+        /// <summary>轻量读的组表超过这个年龄就标 Stale（不是报错，只是让 UI 知道来源）。</summary>
+        private const long LightCacheFreshMs = 120_000;
+
         /// <summary>
-        /// 一次拉全：运行态三要素 + 可切换组 + 活动连接。
+        /// 全量读：运行态三要素 + 可切换组 + 活动连接 + 提供方。
         /// 任何一段失败都只让<b>那一段</b>为空，不影响其余。
         /// </summary>
-        internal static async Task<Snapshot> LoadAsync()
+        internal static Task<Snapshot> LoadAsync() => LoadCoreAsync(light: false);
+
+        /// <summary>
+        /// 轻量读：<c>/configs</c> + <c>/connections</c>，<b>不拉 <c>/proxies</c> 与
+        /// <c>/providers/proxies</c></b>。
+        /// 轮询里绝大多数拍只需要"内核在不在、连接有几条、累计多少"，
+        /// 组表只在重配置/选择后变 —— 每拍全量拉最重的那份响应没有任何观察者需要。
+        /// 组/提供方沿用上一次全量的结果，超过 <see cref="LightCacheFreshMs"/> 标 Stale。
+        /// </summary>
+        internal static Task<Snapshot> LoadLightAsync() => LoadCoreAsync(light: true);
+
+        private static async Task<Snapshot> LoadCoreAsync(bool light)
         {
             string mode = "", level = "", iface = "";
             var groups = new List<Group>();
@@ -277,8 +310,14 @@ namespace ClashUWP.Backend.Mihomo
             string error = "";
             // ★【1.0.125】本轮是不是"没答"（见 <see cref="IsNoAnswer"/>）—— 与 error 一起决定 UI 的措辞档。
             bool noAnswer = false;
+            // ★【1.0.156】活性与数据端点分开记账（见 <see cref="Snapshot"/> 那两个布尔）。
+            bool configsOk = false;
+            bool groupsValid = false;
+            bool trafficValid = false;
+            // 累计流量/内存：/connections 读不到就保持 0（"没有这个数"，见 <see cref="Traffic"/>）。
+            var totals = new Traffic();
 
-            // ① 运行态三要素：GET /configs
+            // ① 活性判据：GET /configs —— <b>只有这一路</b>决定"内核在不在答话"。
             try
             {
                 using var http = MihomoController.NewLoopbackClient(10);
@@ -288,6 +327,7 @@ namespace ClashUWP.Backend.Mihomo
                 mode = GetStr(root, "mode");
                 level = GetStr(root, "log-level");
                 iface = GetStr(root, "interface-name");
+                configsOk = true;
             }
             catch (Exception ex)
             {
@@ -295,32 +335,44 @@ namespace ClashUWP.Backend.Mihomo
                 noAnswer = IsNoAnswer(ex);
             }
 
-            // ② 可切换组：GET /proxies
-            if (error.Length == 0)
+            if (configsOk)
             {
-                try
+                // ② 可切换组：GET /proxies
+                //   ★【1.0.141】轻量读跳过它（最重的一份响应），沿用上次全量结果。
+                //   ★【1.0.156】失败<b>不写全局 error</b>、也不阻断 ③：这一路挂掉只说明
+                //     "这一轮的组表没答"，不代表内核不在。组表沿用上次全量的结果
+                //     （可能本来就空 —— 那就如实是空表，UI 按 GroupsValid 分档画）。
+                if (light)
                 {
-                    using var http = MihomoController.NewLoopbackClient(10);
-                    string json = await http.GetStringAsync("http://127.0.0.1:9090/proxies");
-                    using var doc = System.Text.Json.JsonDocument.Parse(json);
-                    var (gs, delay, byName, _) = MihomoController.ReadProxiesTable(doc.RootElement);
-                    groups = BuildGroups(gs, byName, delay);
+                    groups.AddRange(_lastGroups);
+                    groupsValid = true;
                 }
-                catch (Exception ex)
+                else
                 {
-                    error = $"读 /proxies 失败: {ex.GetType().Name}: {ex.Message}";
-                    noAnswer = IsNoAnswer(ex);
+                    try
+                    {
+                        using var http = MihomoController.NewLoopbackClient(10);
+                        string json = await http.GetStringAsync("http://127.0.0.1:9090/proxies");
+                        using var doc = System.Text.Json.JsonDocument.Parse(json);
+                        var (gs, delay, byName, _) = MihomoController.ReadProxiesTable(doc.RootElement);
+                        groups = BuildGroups(gs, byName, delay);
+                        groupsValid = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        groups.AddRange(_lastGroups);
+                        ClashUWP.Vpn.RollingLog.Info("kernelview-proxies",
+                            $"读 /proxies 失败（本轮组表沿用上次结果）: {ex.GetType().Name}");
+                    }
                 }
-            }
 
-            // ③ 活动连接：GET /connections
-            //   ★【1.0.119】这一路<b>顺手</b>把根级的累计流量/内存也读出来（<see cref="ParseTraffic"/>）：
-            //   请求本来就在打，以前只取 <c>connections</c> 数组、把三个根字段丢了。
-            //   速率由 <c>TrafficRate</c> 在 UI 侧按两次采样差分算 —— 本层不做时间算术，
-            //   因为"上一次采到的值"是界面那一条 3 秒循环的状态，不是内核响应的一部分。
-            var totals = new Traffic();
-            if (error.Length == 0)
-            {
+                // ③ 活动连接：GET /connections
+                //   ★【1.0.119】这一路<b>顺手</b>把根级的累计流量/内存也读出来（<see cref="ParseTraffic"/>）：
+                //   请求本来就在打，以前只取 <c>connections</c> 数组、把三个根字段丢了。
+                //   速率由 <c>TrafficRate</c> 在 UI 侧按两次采样差分算 —— 本层不做时间算术，
+                //   因为"上一次采到的值"是界面那一条 3 秒循环的状态，不是内核响应的一部分。
+                //   ★【1.0.156】失败只置 <see cref="Snapshot.TrafficValid"/>=false（Totals 保持 0），
+                //     不写全局 error —— UI 按"读不到"处理，而不是画成"0 流量 / 内核没跑"。
                 try
                 {
                     using var http = MihomoController.NewLoopbackClient(10);
@@ -328,11 +380,12 @@ namespace ClashUWP.Backend.Mihomo
                     using var doc = System.Text.Json.JsonDocument.Parse(json);
                     conns.AddRange(ParseConnections(doc.RootElement));
                     totals = ParseTraffic(doc.RootElement);
+                    trafficValid = true;
                 }
                 catch (Exception ex)
                 {
-                    error = $"读 /connections 失败: {ex.GetType().Name}: {ex.Message}";
-                    noAnswer = IsNoAnswer(ex);
+                    ClashUWP.Vpn.RollingLog.Info("kernelview-connections",
+                        $"读 /connections 失败（本轮连接与累计流量按读不到处理）: {ex.GetType().Name}");
                 }
             }
 
@@ -340,14 +393,21 @@ namespace ClashUWP.Backend.Mihomo
             //   ★ 独立 try：拉不到<b>不写全局 error</b> —— 它是补充信息，
             //   不该让"代理页"整体显示"未连接"；内核没起时本就为空列表。
             var providers = new List<MihomoController.ProviderInfo>();
-            try
+            if (light)
             {
-                providers = await MihomoController.GetProvidersAsync();
+                providers.AddRange(_lastProviders);
             }
-            catch (Exception ex)
+            else if (configsOk)
             {
-                ClashUWP.Vpn.RollingLog.Info("kernelview-providers",
-                    $"读 /providers/proxies 失败（补充信息，忽略）: {ex.GetType().Name}");
+                try
+                {
+                    providers = await MihomoController.GetProvidersAsync();
+                }
+                catch (Exception ex)
+                {
+                    ClashUWP.Vpn.RollingLog.Info("kernelview-providers",
+                        $"读 /providers/proxies 失败（补充信息，忽略）: {ex.GetType().Name}");
+                }
             }
 
             // ★【1.0.118 · 节点浏览与 VPN 解耦】内核不可达时落回"配置视图"：
@@ -355,17 +415,39 @@ namespace ClashUWP.Backend.Mihomo
             //   标住来源 —— 不谎称内核在跑）。回环端口关着是瞬时拒绝，这一路的代价
             //   只是读一次文件、行式解析一遍；活动连接与提供方在配置视图里没有，
             //   给空列表（提供方名字由 ConfigNote 一句"需内核运行"代答）。
-            if (error.Length > 0)
+            // ★【1.0.156】只有 <c>/configs</c> 失败才走这条路 —— 数据端点失败是另一回事。
+            if (!configsOk)
             {
                 var cv = await ConfigNodeView.LoadAsync();
                 return new Snapshot(false, error, "", "", "", cv.Groups,
                     System.Array.Empty<Conn>(),
                     System.Array.Empty<MihomoController.ProviderInfo>(),
-                    cv.Found, cv.Found ? cv.Note : cv.Error, QueryTimedOut: noAnswer);
+                    cv.Found, cv.Found ? cv.Note : cv.Error, QueryTimedOut: noAnswer,
+                    // 配置视图是"上一次成功落盘的定义"，不是本轮内核读数。
+                    Quality: cv.Found ? StatusChannel.DataQuality.Stale : StatusChannel.DataQuality.Unavailable);
             }
 
-            return new Snapshot(true, error, mode, level, iface, groups, conns, providers,
-                false, "", totals);
+            // ★【1.0.141】只有全量**组表成功**才刷新缓存；轻量读沿用的组表太旧就标 Stale。
+            // ★【1.0.156】/proxies 失败的这一轮不刷 `_lastFullMono`：否则"没读到新组表"
+            //   会被记成"刚刷新过"，轻量读接着按 Fresh 标，与实物相反。
+            StatusChannel.DataQuality quality = StatusChannel.DataQuality.Fresh;
+            if (light)
+            {
+                if (_lastFullMono == 0 || Environment.TickCount64 - _lastFullMono > LightCacheFreshMs)
+                    quality = StatusChannel.DataQuality.Stale;
+            }
+            else
+            {
+                _lastGroups = groups;
+                _lastProviders = providers;
+                if (groupsValid) _lastFullMono = Environment.TickCount64;
+            }
+            // 有字段不是这一轮的 ⇒ 数据整体只能算 Stale（诚实性优先）。
+            if (!groupsValid || !trafficValid) quality = StatusChannel.DataQuality.Stale;
+
+            return new Snapshot(true, "", mode, level, iface, groups, conns, providers,
+                false, "", totals, Quality: quality,
+                GroupsValid: groupsValid, TrafficValid: trafficValid);
         }
 
         /// <summary>

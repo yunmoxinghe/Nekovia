@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 using Windows.Storage;
@@ -96,8 +97,10 @@ namespace ClashUWP.Backend
         /// ★ 返回的 Message 是<b>给人看的原文</b>，失败时带 HTTP 状态码或异常类型 ——
         ///   UI 与 CLI 都直接显示它，不再包一层。
         /// </summary>
-        internal static async Task<Result> FetchAsync(string url, bool activate)
+        internal static async Task<Result> FetchAsync(string url, bool activate,
+                                                      CancellationToken ct = default)
         {
+            ct.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(url))
                 return new Result(false, "订阅 URL 不能为空");
 
@@ -123,7 +126,7 @@ namespace ClashUWP.Backend
                 //   组合 "ClashUWP/1.0 Clash.meta/1.16.0"→YAML。故保留自身标识并附一个
                 //   通用 Clash 产品标识（本内核就是 mihomo/Clash.meta 系，不算冒充）。
                 req.Headers.TryAddWithoutValidation("User-Agent", "ClashUWP/1.0 Clash.meta/1.16.0");
-                using var resp = await http.SendAsync(req);
+                using var resp = await http.SendAsync(req, ct);
                 int code = (int)resp.StatusCode;
                 if (!resp.IsSuccessStatusCode)
                     return new Result(false, $"拉取失败 HTTP {code}（{uri.Host}）");
@@ -132,10 +135,13 @@ namespace ClashUWP.Backend
                 //   （Profile-Title / Content-Disposition），以前这里完全没看。
                 displayName = SubscriptionName.FromHeaders(resp.Headers, resp.Content.Headers);
 
-                text = await resp.Content.ReadAsStringAsync();
+                text = await resp.Content.ReadAsStringAsync(ct);
             }
             catch (Exception ex)
             {
+                // 定时后台任务超时/被取消时把异常交出去（由调用方记"本轮取消"），
+                // 不能在这里变成一句"拉取异常: OperationCanceledException"去记失败退避。
+                if (ct.IsCancellationRequested) throw;
                 // ★【1.0.81 · M6/Q9】异常消息可能夹带完整 URL（含订阅 token 的 query），
                 //   只回异常类型，不把 URL 写进用户可见文案 / 日志。
                 return new Result(false, $"拉取异常: {ex.GetType().Name}");
@@ -154,13 +160,17 @@ namespace ClashUWP.Backend
                 return new Result(false, shape.Error ?? "订阅形态校验未通过");
 
             // ★【1.0.81 · M5/Q5】串行化"落盘 + 激活 + 热重载"，避免并发刷新交叉写 config.yaml。
-            await _fetchGate.WaitAsync();
+            await _fetchGate.WaitAsync(ct);
             try
             {
+                ct.ThrowIfCancellationRequested();
                 string id = MakeId(url);
                 await EnsureDirAsync();
                 string path = PathFor(id);
                 await WriteAllTextAsync(path, text);
+                // ★【1.0.156 · P2】正文落盘 ⇒ 该 profile 的 FetchedAt（文件 mtime）变了，
+                //   订阅引用缓存立刻作废（否则"更新了订阅"之后最多 10 秒还念旧时间）。
+                StatusChannelRuntime.InvalidateSubscription();
 
                 await SetUrlAsync(id, url);
                 // ★ 响应头没给名字时保留上一次的名字，别用空串把好名字冲掉
@@ -186,6 +196,9 @@ namespace ClashUWP.Backend
                     id, SystemProfileName(self, list));
                 if (activate)
                 {
+                    // ★ 下载后、写生效文件前再看一眼取消：定时任务到点被平台收走时，
+                    //   宁可这一拍不生效，也不要写半套状态。
+                    ct.ThrowIfCancellationRequested();
                     // ★【1.0.79 · Docs/30 §8-D】先把正文复制到内核实际读的 config.yaml，再记生效、再热重载。
                     //   【曾经的坑】这一路只写了 subscriptions\{id}.yaml，config.yaml 是
                     //   <see cref="ActivateAsync"/> 才写的 —— 而紧接着的
@@ -212,6 +225,8 @@ namespace ClashUWP.Backend
             }
             catch (Exception ex)
             {
+                // 取消要交出去（调用方会记"本轮取消"而不是"落盘失败"）。
+                if (ct.IsCancellationRequested) throw;
                 return new Result(false, $"落盘失败: {ex.GetType().Name}: {ex.Message}");
             }
             finally
@@ -279,15 +294,29 @@ namespace ClashUWP.Backend
                 //   别的条目要改照旧被闸①欠给边沿。细则 Docs/55 §六.3。
                 bool reloadOk = true;
                 (bool switched, string switchMsg, bool redialed) =
-                    await VpnSession.SwitchSubscriptionAsync(id, async () =>
+                    await VpnSession.SwitchSubscriptionAsync(id, async seat =>
                 {
                     await WriteAllTextAsync(ActiveName, text);
                     await SetActiveAsync(id);
-                    var reload = await ReloadActiveConfigAsync();
-                    reloadOk = reload.Ok;
+                    // ★【1.0.157 · P1】会重拨（TornDown）时不再在修改段当场等 PUT /configs：
+                    //   ③ 拨出去的插件按新订阅做配置源，配置变了它自己会热重载（见下方 ★★ 1.0.113），
+                    //   这一次 10s 超时的前台 reload 纯属白等（实测一次切换因此从约 11s 拖到 21.25s）。
+                    //   Refused 进不到这里；AlreadyTarget / NoSession / SessionStateUnknown 不重拨，
+                    //   照旧保留 —— 那一刻"配置就位"全靠这次 reload。
+                    string reloadMsg;
+                    if (SwitchReloadPolicy.NeedsForegroundReload(seat))
+                    {
+                        var reload = await ReloadActiveConfigAsync();
+                        reloadOk = reload.Ok;
+                        reloadMsg = reload.Message;
+                    }
+                    else
+                    {
+                        reloadMsg = "重拨由插件按新订阅加载（前台未再热重载）";
+                    }
                     string reg = await SyncSystemProfilesAsync("切换");
                     return (true,
-                        $"{info.NodeCount} 节点 / {info.RuleCount} 规则　{reload.Message}　{reg}");
+                        $"{info.NodeCount} 节点 / {info.RuleCount} 规则　{reloadMsg}　{reg}");
                 });
 
                 // ★【1.0.81 · M8/Q12】reload 失败则整体标失败，不报"已切"假成功。
@@ -319,12 +348,12 @@ namespace ClashUWP.Backend
         }
 
         /// <summary>按当前生效 profile 的 URL 重新拉一次（"更新订阅"）。</summary>
-        internal static async Task<Result> UpdateActiveAsync()
+        internal static async Task<Result> UpdateActiveAsync(CancellationToken ct = default)
         {
             var (id, url) = await GetActiveAsync();
             if (id.Length == 0 || url.Length == 0)
                 return new Result(false, "尚未设置订阅 URL（先 fetch 一次）");
-            return await FetchAsync(url, activate: true);
+            return await FetchAsync(url, activate: true, ct);
         }
 
         // ── 启动对账 / 快速面板回填（1.0.62）───────────────────────────────
@@ -694,6 +723,8 @@ namespace ClashUWP.Backend
                 var file = await GetFileAsync(path);
                 if (file != null) await file.DeleteAsync();
                 await ClearUrlAsync(id);
+                // ★【1.0.156 · P2】列表少了一份 ⇒ 订阅引用缓存立刻作废。
+                StatusChannelRuntime.InvalidateSubscription();
                 return new Result(true, $"已删除 {id}（{removal.Message}）");
             }
             catch (Exception ex)
@@ -849,32 +880,52 @@ namespace ClashUWP.Backend
         }
 
         private static Task SetUrlAsync(string id, string url) => AppendSettingAsync($"{UrlKey}:{id}", url);
-        private static Task SetActiveAsync(string id) => AppendSettingAsync(ActiveKey, id);
+
+        /// <summary>
+        /// ★【1.0.156 · P2】记生效订阅，并让状态通道的订阅引用缓存<b>立刻失效</b>。
+        ///   那一格有 10s 缓存（<see cref="StatusChannelRuntime"/>）；以前没人调
+        ///   <c>InvalidateSubscription</c>，切完订阅后界面/CLI 最多 10 秒还在念旧 id。
+        /// </summary>
+        private static async Task SetActiveAsync(string id)
+        {
+            await AppendSettingAsync(ActiveKey, id);
+            StatusChannelRuntime.InvalidateSubscription();
+        }
+
         private static Task ClearUrlAsync(string id) => Task.CompletedTask;   // URL 留着无害，删文件即可
 
-        /// <summary>★【1.0.119】自动更新间隔的 settings.txt 键（小时，0=关）。</summary>
-        internal const string AutoHoursKey = "subAutoHours";
+        /// <summary>
+        /// ★【1.0.119】自动更新间隔的 settings.txt 键（★【1.0.156】单位改为<b>分钟</b>，0=关）。
+        /// </summary>
+        internal const string AutoMinutesKey = "subAutoMinutes";
+
+        /// <summary>
+        /// ★【1.0.156】旧键（小时）。<b>只读不写</b>：兼容已装机文件里的 <c>subAutoHours=6</c>。
+        /// 读侧按行号判定新旧键谁后写，见 <c>SubscriptionAutoPolicy.ResolveStored</c>。
+        /// </summary>
+        internal const string LegacyAutoHoursKey = "subAutoHours";
 
         /// <summary>
         /// ★【1.0.119 · 订阅定时自动更新】写档位的<b>唯一入口</b>，并当场把内存值一起改掉。
+        /// ★【1.0.156】入参单位是<b>分钟</b>；落盘键 <c>subAutoMinutes</c>（旧键不再写）。
         ///
-        /// 【为什么必须同步改 <c>AppSettings.SubAutoHours</c>】那一支是执行环每 5 分钟读的现值，
+        /// 【为什么必须同步改 <c>AppSettings.SubAutoMinutes</c>】那一支是执行环每 5 分钟读的现值，
         ///   而 <c>AppSettings.LoadAsync()</c> 只在启动装配时跑一次。只落盘不改内存的话，
         ///   用户点了「每 6 小时」会看到按钮亮起来、但<b>本次进程根本不会跑</b>，
         ///   要重启应用才生效 —— 界面已经承诺了，后台却没认。
         /// 【为什么归一成档位再写】写进去的必须是白名单里的值：否则下一次启动
-        ///   <c>NormalizeHours</c> 把它判成 0（关），用户看到的按钮亮着、实际是关的。
+        ///   <c>NormalizeMinutes</c> 把它判成 0（关），用户看到的按钮亮着、实际是关的。
         /// </summary>
-        internal static async Task SetAutoUpdateHoursAsync(int hours)
+        internal static async Task SetAutoUpdateMinutesAsync(int minutes)
         {
             // ★【1.0.133.1】通道名传 <c>null</c> 是<b>决定</b>不是遗漏：这里的入参来自界面按钮
             //   （遍历白名单，本来就是合法值），被归一是设计而不是"用户的值被改了"，
             //   出声只会变成每次点击一行的噪声。出声边界见 Docs/72 §四。
             //   ★ 参数现在必填（不再有 <c>= null</c> 默认）—— 1.0.133 装机实物证明"可选默认值"
             //     会让读侧忘记传，把出声写成注释而不是代码（AppSettings 那一处就是这么漏的）。
-            int normalized = SubscriptionAutoPolicy.NormalizeHours(hours.ToString(), null);
-            await AppendSettingAsync(AutoHoursKey, normalized.ToString());
-            AppSettings.SubAutoHours = normalized;
+            int normalized = SubscriptionAutoPolicy.NormalizeMinutes(minutes.ToString(), null);
+            await AppendSettingAsync(AutoMinutesKey, normalized.ToString());
+            AppSettings.SubAutoMinutes = normalized;
         }
 
         /// <summary>读某份 profile 的 URL（settings.txt 的 <c>subUrl:{id}</c> 行）。</summary>
@@ -892,8 +943,14 @@ namespace ClashUWP.Backend
             return "";
         }
 
-        private static Task SetNameAsync(string id, string name)
-            => AppendSettingAsync($"{NameKey}:{id}", name);
+        /// <summary>
+        /// 记显示名，并让订阅引用缓存立刻失效（名字是快照 <c>DisplayArg</c> 的来源）。
+        /// </summary>
+        private static async Task SetNameAsync(string id, string name)
+        {
+            await AppendSettingAsync($"{NameKey}:{id}", name);
+            StatusChannelRuntime.InvalidateSubscription();
+        }
 
         /// <summary>没有响应头名字时的回落：host → id，保证显示名永远非空。</summary>
         private static string FallbackName(string id, string url)
@@ -991,9 +1048,9 @@ namespace ClashUWP.Backend
             {
                 folder = await folder.GetFolderAsync(relativePath.Substring(0, relativePath.LastIndexOf('/')));
             }
-            StorageFile file = await folder.CreateFileAsync(
-                Path.GetFileName(relativePath), CreationCollisionOption.ReplaceExisting);
-            await FileIO.WriteTextAsync(file, text);
+            // ★【1.0.156】先写 .tmp 再原子改名：ReplaceExisting 的"截断—写满"空窗里，
+            //   插件宿主（另一进程）拨号/热重载读同一份 YAML 会读到半截。
+            await LocalState.WriteTextAtomicAsync(folder, Path.GetFileName(relativePath), text);
         }
 
         private static async Task<string> ReadAllTextAsync(string relativePath)

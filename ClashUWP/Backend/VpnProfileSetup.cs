@@ -34,7 +34,7 @@ namespace ClashUWP.Backend
     ///   既漏了 sample 的「先 Disconnect 再 Delete」，又让刚建出来的 profile
     ///   未必已被平台索引 —— 两条都是自己给自己挖坑。
     /// </summary>
-    internal static class VpnProfileSetup
+    internal static partial class VpnProfileSetup
     {
         /// <summary>
         /// 主 profile 名字。<b>不在这里定义字面量</b>：真正的唯一定义在组件的
@@ -1659,36 +1659,9 @@ namespace ClashUWP.Backend
             return pp;
         }
 
-        /// <summary>
-        /// ★【1.0.109 · 用户指令「更换订阅遵循先断开、后修改、再重连」】切换第一相位的五种结果。
-        /// 写成枚举而不是让调用方嗅探回话字符串：调用方要靠它决定"改完之后要不要重连"，
-        /// 而嗅探文本正是 Docs/45 §八.5 那条"声称改了盘、只看自己写的日志行"的同族坑。
-        /// </summary>
-        internal enum SwitchSeat
-        {
-            /// 本来就没有活动会话 ⇒ 没有要重连的东西（「空壳不拨号」是已验收口径）。
-            /// ★【1.0.110】这一档现在<b>只</b>在"清单里每条本包条目都读得出来、且都不是会话态"时给出；
-            ///   读数坏掉的条目改由 <see cref="SwitchSeat.SessionStateUnknown"/> 如实回话。
-            NoSession,
-            /// 会话已经在这条目标订阅上 ⇒ 不拆，改完也不重拨。
-            AlreadyTarget,
-            /// 旧会话确认收干净 ⇒ 修改可以落，且改完<b>必须</b>重连（不能把用户留在断的上面）。
-            TornDown,
-            /// ★【1.0.110】台上<b>有没有会话这件事本身不可知</b>（有条目的 <c>ConnectionStatus</c> 读不出，
-            ///   而网络栈那两条判据已被实测证明不足以断定"没会话"，见 <see cref="ProveNoLiveSessionAsync"/>
-            ///   与 Docs/51 §七.4）。处置：<b>不重拨</b>，但修改照走 ——
-            ///   它既不制造新会话，也不比 1.0.108 之前多写一笔。
-            ///   ★【1.0.113 · Docs/58】到达这一档之前会先<b>逐条发断开并等读数恢复</b>；
-            ///   任一条恢复就升格成 <see cref="TornDown"/>（改完重拨），只有全都不恢复才停在这里。
-            ///   ★【1.0.114 · Docs/59】再往下还有一档：<b>整组删旧建新</b>；新清单复核后全干净 ⇒ 升格
-            ///   <see cref="TornDown"/>，仍读不出才停在 <see cref="SessionStateUnknown"/>（回话带"删建已试过"）。
-            SessionStateUnknown,
-            /// 拆不干净 ⇒ 调用方必须停在「未修改」，一个字都不动。
-            /// ★【1.0.114 · Docs/59】新增一种成因：删旧建新<b>之后</b>新条目显形成
-            ///   <c>Connected</c>/<c>Connecting</c>（"会话其实活着"这件事被重建后的干净读数证实了）
-            ///   ⇒ 这一刻绝不能进"后修改"，整段停在未修改。
-            Refused,
-        }
+        // ★【1.0.157 · P1】SwitchSeat 与"改完要不要热重载"的判据搬到了
+        //   SwitchReloadPolicy.cs（WinRT-free，供 Tools/YamlShapeTest 逐字 link）。
+        //   成员语义与 1.0.109~1.0.114 原文一致，见那边的注释。
 
         /// <summary>
         /// ★★【1.0.109 · 用户指令】切订阅的<b>第一步</b>：把当前会话收干净，给后面的"修改"腾出
@@ -2063,15 +2036,52 @@ namespace ClashUWP.Backend
             return PickOurs(profiles, pp => NotProbe(pp) && pp.ProfileName == ProfileName, out _);
         }
 
+        /// <summary>
+        /// 【★ 1.0.141 · 状态通道】一次枚举同时产出"状态"与"已连接订阅 id"。
+        ///
+        /// 【为什么以前是两次】<see cref="OurStatusAsync"/> 与 <see cref="ConnectedSubIdAsync"/>
+        ///   各调一次 <see cref="FindConnectedProfileAsync"/>，3 秒轮询里就是两次全量
+        ///   <c>GetProfilesAsync</c>。除了慢，两次之间平台可能换态 —— 界面会出现
+        ///   "状态=Connected、订阅 id=空"这种自相矛盾的一拍。
+        ///   现在两条老方法都转发到这一个探针，调用方拿到的两格来自<b>同一次</b>读数。
+        ///
+        /// 【★ 刻意不做成"带缓存的属性"】状态是"现在"，缓存一秒都会骗人。
+        ///   合并的是枚举次数，不是观测时刻。
+        /// </summary>
+        internal readonly record struct SessionProbe(
+            string Status,
+            string SubId,
+            string ProfileName,
+            bool Found)
+        {
+            /// <summary>这一轮读不出（不是"没配置"，见 <see cref="StatusChannel.Failures"/>）。</summary>
+            internal static SessionProbe Unreadable =>
+                new(StatusUnreadable, "", "", true);
+        }
+
+        /// <summary>状态通道的单次平台读数；调用方只应调用一次。</summary>
+        internal static async Task<SessionProbe> ReadSessionProbeAsync()
+        {
+            VpnPlugInProfile? p = await FindConnectedProfileAsync();
+            if (p == null)
+                return new SessionProbe("Profile缺失", "", "", false);
+
+            string st = StatusOf(p);
+            // ★ 只在 Connected 时取订阅 id：Connecting 期间改生效态会把"尝试"当成"已切换"。
+            string sub = st == "Connected"
+                ? VpnPluginConfig.Parse(p.CustomConfiguration).SubId
+                : "";
+            return new SessionProbe(st, sub, p.ProfileName, true);
+        }
+
         /// <summary>我们 profile 的当前连接状态文本；profile 不存在返回 "Profile缺失"。</summary>
         public static async Task<string> OurStatusAsync()
         {
-            VpnPlugInProfile? p = await FindConnectedProfileAsync();
             // ★【1.0.96 · Docs/51】最后一句也从"裸读属性会抛"换成 <see cref="StatusOf"/>：
             //   本方法被 3 秒轮询与哨兵调用，它一抛，前台的「当前状态」就永久停在
             //   上一次写进那个槽的文本上（本轮实测停的就是「未发起=读状态异常…」那句）。
             //   现在最坏读到 <see cref="StatusUnreadable"/>，界面照样是一句人话。
-            return p == null ? "Profile缺失" : StatusOf(p);
+            return (await ReadSessionProbeAsync()).Status;
         }
 
         /// <summary>
@@ -2086,10 +2096,7 @@ namespace ClashUWP.Backend
         /// </summary>
         public static async Task<string> ConnectedSubIdAsync()
         {
-            VpnPlugInProfile? p = await FindConnectedProfileAsync();
-            if (p == null || StatusOf(p) != "Connected")
-                return "";
-            return VpnPluginConfig.Parse(p.CustomConfiguration).SubId;
+            return (await ReadSessionProbeAsync()).SubId;
         }
 
         /// <summary>
@@ -2333,6 +2340,88 @@ namespace ClashUWP.Backend
             }
 
             return sb.ToString();
+        }
+
+        /// <summary>本包的主 profile（ClashUWP）是否真的存在于系统里。</summary>
+        internal static async Task<bool> OurProfileExistsAsync()
+        {
+            return await FindByNameAsync(ProfileName) != null;
+        }
+
+        /// <summary>
+        /// 【更新后自愈 · 真实验证】"profile 建好了"不等于"插件能跑"。
+        /// 上一次实测就是重建成功、连接照旧失败，因为包族停在 DeploymentInProgress 时
+        /// 平台会在创建宿主进程之前就把激活挡掉。
+        ///
+        /// 判据：拨一条只含文档保留段 203.0.113.0/24 的临时条目，
+        /// 以插件进程写下的 <c>session-live.txt</c> 在本次拨号之后变为 1 作为"宿主真的起来了"，
+        /// 而不是只看 <c>ConnectProfileAsync</c> 的返回值。
+        /// 跑完走同一条收尾闸（不等到断开就不删条目）。
+        /// </summary>
+        internal static async Task<(bool Ok, string Detail)> VerifyHostActivationAsync()
+        {
+            const string hostCheckName = "ClashUWP-Hostcheck";
+            var sb = new StringBuilder();
+            DateTime since = DateTime.Now;
+
+            VpnPlugInProfile? live = await FindActiveSessionAsync();
+            if (live != null)
+                return (false, $"已有活动会话 [{live.ProfileName}]，不并行拨号");
+
+            (bool writable, string proof) = await ProveStoreWriteSafeAsync();
+            if (!writable)
+                return (false, $"写入闸未放行（{proof}）");
+
+            await DeleteByNameAsync(hostCheckName);
+
+            var probeConfig = new VpnPluginConfig();
+            probeConfig.IncludeRoutes.Clear();
+            probeConfig.IncludeRoutes.Add("203.0.113.0/24");
+
+            var profile = new VpnPlugInProfile
+            {
+                ProfileName = hostCheckName,
+                VpnPluginPackageFamilyName = PackageFamilyName,
+                RequireVpnClientAppUI = false,
+                CustomConfiguration = probeConfig.ToXml(),
+                AlwaysOn = false,
+            };
+            profile.ServerUris.Add(new Uri("http://192.0.2.1"));
+
+            VpnManagementErrorStatus add = await ProfileStore.AddProfileFromObjectAsync(profile);
+            sb.AppendLine($"add={add}");
+            if (add != VpnManagementErrorStatus.Ok)
+                return (false, sb.ToString());
+
+            VpnPlugInProfile? fresh = await FindByNameAsync(hostCheckName);
+            if (fresh == null)
+                return (false, sb.ToString() + "回读=NULL(Add返回Ok但GetProfilesAsync读不到)");
+
+            VpnManagementErrorStatus connect = await ProfileStore.ConnectProfileAsync(fresh);
+            sb.AppendLine($"connect={connect}");
+
+            bool hostSeen = false;
+            for (int i = 0; i < 30 && !hostSeen; i++)
+            {
+                (bool liveFlag, DateTime stamp) = UpdateRecovery.ReadSessionState();
+                // 只认本次拨号之后写下的那一条，避免读到上一次会话的陈旧残留。
+                hostSeen = liveFlag && stamp >= since;
+                if (!hostSeen)
+                    await Task.Delay(200);
+            }
+            sb.AppendLine($"hostSeen={hostSeen}");
+
+            VpnPlugInProfile? after = await FindByNameAsync(hostCheckName);
+            sb.AppendLine($"after={(after == null ? "NULL" : StatusOf(after))}");
+            if (after != null)
+            {
+                (bool torn, string teardown) = await GracefulTeardown.EnsureTornDownAsync(after);
+                sb.AppendLine($"收尾={(torn ? "可删" : "拒绝删")} {teardown}");
+                if (torn)
+                    await ProfileStore.DeleteProfileAsync(after);
+            }
+
+            return (hostSeen, sb.ToString().Replace("\r\n", " | "));
         }
 
         private static async Task<VpnPlugInProfile?> FindByNameAsync(string name)

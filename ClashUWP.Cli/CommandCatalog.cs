@@ -59,6 +59,10 @@ internal static class CommandCatalog
     public static readonly CommandInfo[] Commands =
     [
         // ── 纯读 ────────────────────────────────────────────────────────
+        new("snapshot", "", Danger.Read,
+            "与界面同一份结构化状态快照（phase/quality/kernelReachable/结构化 failure/订阅）。" +
+            "★ 这是状态类输出的唯一来源：脚本别从 status 的原文里嗅判据；" +
+            "退出码按 failure 分类：11 没配置 / 12 需用户处理 / 13 可重试 / 14 冲突 / 15 不支持 / 16 内部问题"),
         new("status", "", Danger.Read,
             "内核运行态三要素：mode / 日志级别 / 出站绑卡"),
         new("groups", "", Danger.Read,
@@ -478,6 +482,8 @@ internal static class CommandCatalog
         sb.AppendLine("  0=服务端已应答  2=连不上主应用  3=服务端报错  4=参数/包发现问题  5=命令超时");
         sb.AppendLine("  6=selftest 失败  7=tunnel 命令未加 --force  8=guard 触发且已拆隧道");
         sb.AppendLine("  9=guard 触发但拆隧道失败(隧道可能还在，需人工 disconnect)  10=guard 触发但 --then none 干跑");
+        sb.AppendLine("  11=状态快照报告\"没配置\"  12=需要用户处理  13=临时失败可重试  14=操作冲突");
+        sb.AppendLine("  15=平台不支持  16=判据/内部问题（11–16 只用于 snapshot 这类带结构化 failure 的状态读数）");
         sb.AppendLine($"  注：{ExitCodeNote}");
         sb.AppendLine();
         sb.AppendLine("两条会咬人的口径（服务端真身是 DebugCommandLoop.ExecuteAsync，现读为证）:");
@@ -513,7 +519,9 @@ internal static class CommandCatalog
         sb.Append("\"exitCodes\":")
           .Append("{\"answered\":0,\"appUnreachable\":2,\"serverError\":3,\"packageNotFound\":4,\"usage\":4,\"timeout\":5,")
           .Append("\"selftestFailed\":6,\"forceRequired\":7,\"guardDisconnected\":8,")
-          .Append("\"guardActionFailed\":9,\"guardDryRun\":10},")
+          .Append("\"guardActionFailed\":9,\"guardDryRun\":10,")
+          .Append("\"notConfigured\":11,\"needsUserAction\":12,\"retryable\":13,")
+          .Append("\"conflict\":14,\"unsupported\":15,\"internalBug\":16},")
           .Append("\"commands\":[");
         bool first = true;
         foreach (CommandInfo c in Commands)
@@ -562,14 +570,19 @@ internal static class CommandCatalog
     /// 单条应答的 JSON 信封（<c>&lt;命令&gt; --json</c>）。
     /// 【为什么字段叫 answered 而不叫 ok】见 <see cref="ExitCodeNote"/> ——
     ///   退出码 0 只证明服务端答了，动作成不成只有原文知道，这里不能替它撒谎。
+    /// 【★ 兼容性】前六个字段与顺序保持不变；<paramref name="state"/> 不为 null 时
+    ///   在<b>尾部追加</b> phase/kernelReachable/quality/subscription/profile/failure，
+    ///   供脚本不必再二次解析 text 里的 JSON。
     /// </summary>
-    public static string ReplyJson(string cmd, string args, int exit, string text, IEnumerable<string>? notes)
+    public static string ReplyJson(
+        string cmd, string args, int exit, string text, IEnumerable<string>? notes,
+        StateInfo? state = null, bool? answered = null)
     {
         var sb = new StringBuilder();
         sb.Append("{\"tool\":\"clashuwp-cli\",\"cmd\":\"").Append(JsonStr(cmd)).Append('"')
           .Append(",\"args\":\"").Append(JsonStr(args)).Append('"')
           .Append(",\"exit\":").Append(exit)
-          .Append(",\"answered\":").Append(exit == ExitCodes.Ok ? "true" : "false")
+          .Append(",\"answered\":").Append((answered ?? (exit == ExitCodes.Ok)) ? "true" : "false")
           .Append(",\"text\":\"").Append(JsonStr(text)).Append('"');
         if (notes is { } n && n.Any())
         {
@@ -577,6 +590,7 @@ internal static class CommandCatalog
             sb.Append(string.Join(",", n.Select(x => "\"" + JsonStr(x) + "\"")));
             sb.Append(']');
         }
+        if (state is not null) StateJson.AppendJsonFields(sb, state);
         sb.Append('}');
         return sb.ToString();
     }

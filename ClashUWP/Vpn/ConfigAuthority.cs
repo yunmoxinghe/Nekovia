@@ -205,7 +205,8 @@ namespace ClashUWP.Vpn
         ///   照这个次序消费本表就能<b>逐字</b>复现今天的输出 —— 本批的目标是"决定只有一处"，
         ///   不是"顺手改一下行的位置"。
         /// </summary>
-        internal static AuthorityPlan Capture(int ipv6Arm, string ipv6FakeRange, DnsConfig? dns)
+        internal static AuthorityPlan Capture(int ipv6Arm, string ipv6FakeRange, DnsConfig? dns,
+                                               string interfaceName = "")
         {
             var plan = new AuthorityPlan();
 
@@ -216,6 +217,27 @@ namespace ClashUWP.Vpn
                                    ipv6Arm >= 2 ? "档 2 ⇒ 开内核 v6 栈" : "档 1 ⇒ 关并堵 AAAA 泄漏")
                 : new AuthorityRow(ConfigSection.Top, "ipv6", "", RowAction.Never,
                                    RowOwner.Subscription, "档 0 ⇒ 一个字节不碰（上游默认 true，快照只表意图）"));
+
+            // ── 顶层 interface-name（★【Docs/96 · A 臂】物理出口的唯一落地点）──────
+            //   【为什么它必须归应用】mihomo 的 <c>executor.ApplyConfig</c> <b>无条件</b>执行
+            //     <c>dialer.DefaultInterface.Store(general.Interface)</c>（v1.19.32 executor.go:412）：
+            //     配置里没有这一格 ⇒ 就是空串 ⇒ 把桥启动前刚绑好的出口<b>清掉</b>。
+            //     今天正是这个形态（快照里 BoundIface=WLAN 只反映 Go 枚举结果，内核实际是空绑）。
+            //   【为什么值来自 <see cref="PhysicalEgress"/> 而不是这里算】探测在栈上做
+            //     （UDP 源地址 → 网卡），本表只拿已经判定过的名字；空串 ⇒ 不写这一行，
+            //     让 Go 退回自己的枚举并出声（96 篇 §4.1.5/§4.1.6 的降级口径）。
+            //   【为什么引号】Windows 接口友好名可以带空格与非 ASCII（"以太网 2"），
+            //     不加引号在 YAML 里能把一行拆成两截。比较时按去引号后的原文比。
+            if (interfaceName.Length > 0)
+            {
+                string quoted = "\"" + interfaceName.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+                plan._rows.Add(new AuthorityRow(ConfigSection.Top, "interface-name", quoted,
+                    RowAction.Pin, RowOwner.App,
+                    "Docs/96 A 臂：物理出口＝Start 前默认路由，内核出站必须绑它（防自环/防绑错卡）",
+                    acceptExisting: cur => string.Equals(YamlFlowScan.Unquote(cur), interfaceName,
+                                                         StringComparison.Ordinal)));
+            }
+
 
             // ── dns：顺序即插入顺序（见方法注释）───────────────────────────────
             plan._rows.Add(Fold(dns, new AuthorityRow(ConfigSection.Dns, "enhanced-mode", "fake-ip",

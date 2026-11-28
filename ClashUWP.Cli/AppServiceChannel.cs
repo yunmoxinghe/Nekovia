@@ -52,8 +52,10 @@ internal static class AppServiceChannel
     /// <summary>
     /// 一次下发的结果。<see cref="Code"/> 直接用进程退出码口径，
     /// 调用方（Main / guard / doctor）据此决定打印什么、返回什么。
+    /// <see cref="Transient"/> 只给"只读命令自动重试一次"用（见 <see cref="SendAsync"/>）：
+    /// 它表示"这一枪没送达/没答回来"，而不是"命令执行了并失败"。
     /// </summary>
-    internal readonly record struct Reply(int Code, string Text);
+    internal readonly record struct Reply(int Code, string Text, bool Transient = false);
 
     /// <summary>目标包信息：PFN + 已装版本号。</summary>
     internal readonly record struct Package(string FamilyName, string Version);
@@ -82,8 +84,29 @@ internal static class AppServiceChannel
     /// <summary>
     /// 把一行命令发给主应用并等回话。
     /// 不抛异常 —— 所有失败形态都折成 Reply.Code，调用方只需 switch 退出码。
+    ///
+    /// 【★ 只读命令的一次性自动重试】<c>AppServiceResponseStatus.Failure</c> 在实测里代表
+    ///   "服务端没把应答发回来"（进程正在退出/被挂起），原样重跑一次是安全的，
+    ///   也常能好（见 <see cref="StatusHint"/> 的口径）。但重试对<b>写命令</b>是危险的：
+    ///   connect/disconnect 可能已经执行过，重发等于再拨一次。所以默认不重试，
+    ///   只有调用方明确说"这条是只读"（<paramref name="retryReadOnly"/>）才重试一次。
+    /// 【★ 两枪都有上限，且只在前一枪很快失败时重试】OpenAsync 15s、
+    ///   SendMessageAsync 用调用方给的口令超时；再加"总耗时没超过 5s 才重试"——
+    ///   已经等了很久再重来只会把自动化拖得更久。
     /// </summary>
-    public static async Task<Reply> SendAsync(string cmd, string? pfnOverride, int timeoutSec)
+    public static async Task<Reply> SendAsync(
+        string cmd, string? pfnOverride, int timeoutSec, bool retryReadOnly = false)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        Reply first = await SendOnceAsync(cmd, pfnOverride, timeoutSec);
+        if (!retryReadOnly || !first.Transient || sw.Elapsed >= TimeSpan.FromSeconds(5))
+            return first;
+        // 300ms 让主应用把上一枪的收尾做完；第二枪就是最终答复。
+        await Task.Delay(300);
+        return await SendOnceAsync(cmd, pfnOverride, timeoutSec);
+    }
+
+    private static async Task<Reply> SendOnceAsync(string cmd, string? pfnOverride, int timeoutSec)
     {
         string? pfn = pfnOverride ?? FindTargetPackage()?.FamilyName;
         if (pfn is null)
@@ -108,7 +131,7 @@ internal static class AppServiceChannel
         }
         catch (Exception ex)
         {
-            return new Reply(ExitCodes.AppUnreachable, $"OpenAsync 异常: {ex.Message}");
+            return new Reply(ExitCodes.AppUnreachable, $"OpenAsync 异常: {ex.Message}", Transient: true);
         }
 
         if (status != AppServiceConnectionStatus.Success)
@@ -122,8 +145,10 @@ internal static class AppServiceChannel
                 AppServiceConnectionStatus.AppServiceUnavailable => $"主应用没声明服务「{ServiceName}」（装的版本太旧？）",
                 _ => "",
             };
+            // 只有 AppUnavailable 是"这次没握上手"的可重试形态；未安装/服务未声明重试也没用。
             return new Reply(ExitCodes.AppUnreachable,
-                $"连接失败: {status}{(hint.Length == 0 ? "" : $"（{hint}）")} service={ServiceName}, pfn={pfn}");
+                $"连接失败: {status}{(hint.Length == 0 ? "" : $"（{hint}）")} service={ServiceName}, pfn={pfn}",
+                Transient: status == AppServiceConnectionStatus.AppUnavailable);
         }
 
         AppServiceResponse resp;
@@ -138,11 +163,20 @@ internal static class AppServiceChannel
         }
         catch (Exception ex)
         {
-            return new Reply(ExitCodes.AppUnreachable, $"SendMessageAsync 异常: {ex.Message}");
+            return new Reply(ExitCodes.AppUnreachable, $"SendMessageAsync 异常: {ex.Message}", Transient: true);
         }
 
         if (resp.Status != AppServiceResponseStatus.Success)
-            return new Reply(ExitCodes.ServerError, StatusHint(resp.Status, cmd));
+        {
+            // Failure / ResourceLimitsExceeded / AppUnavailable = "这一枪没答回来"，可重试；
+            // MessageSizeTooLarge 是请求本身太大，重发只会再撞一次。
+            bool transient =
+                resp.Status == AppServiceResponseStatus.Failure ||
+                resp.Status == AppServiceResponseStatus.ResourceLimitsExceeded ||
+                (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041) &&
+                 resp.Status == AppServiceResponseStatus.AppUnavailable);
+            return new Reply(ExitCodes.ServerError, StatusHint(resp.Status, cmd), Transient: transient);
+        }
 
         if (resp.Message.TryGetValue("error", out object? err))
             return new Reply(ExitCodes.ServerError, err?.ToString() ?? "(服务端给了空 error)");
@@ -205,4 +239,21 @@ internal static class ExitCodes
     public const int GuardDisconnected = 8;
     public const int GuardActionFailed = 9;
     public const int GuardDryRun = 10;
+
+    // ── 结构化状态（snapshot）的失败分类码 ─────────────────────────────
+    // ★ 只用于 snapshot 这类"状态读数"的动词：它带结构化 failure，脚本可据此
+    //   区分"没配置 / 需要用户 / 临时可重试"，而不是一律非零。
+    //   已有动词（status / connect / profiles …）的码表一个不动，见 ExitCodes 上面的注释。
+    /// <summary>没建/没配（例如系统 VPN profile 缺失）。</summary>
+    public const int NotConfigured = 11;
+    /// <summary>需要用户动手（同意授权、去系统设置打开 VPN）。</summary>
+    public const int NeedsUserAction = 12;
+    /// <summary>临时失败，可以重试。</summary>
+    public const int Retryable = 13;
+    /// <summary>与进行中的操作冲突（例如 store 还没落地）。</summary>
+    public const int Conflict = 14;
+    /// <summary>平台/版本不支持。</summary>
+    public const int Unsupported = 15;
+    /// <summary>判据/内部问题。</summary>
+    public const int InternalBug = 16;
 }

@@ -77,17 +77,45 @@ namespace ClashUWP.Vpn
         internal static Dictionary<string, string> Parse(string text)
         {
             var map = Empty();
+            foreach (var e in Entries(text))
+                map[e.Key] = e.Value;
+            return map;
+        }
+
+        /// <summary>
+        /// ★【1.0.156】同一个键在一个文件里可能出现多次（<c>settings.txt</c> 是<b>追加</b>语义），
+        ///   <see cref="Parse"/> 只保留最后一次的值。<see cref="LastLineOf"/> 要的是"哪一行"，
+        ///   用来比较<b>两个不同键</b>谁写在后面（<c>subAutoMinutes</c> 与旧键 <c>subAutoHours</c>）。
+        ///   两件事共用同一个行切分/跳过规则，所以收在 <see cref="Entries"/> 一处 ——
+        ///   写两遍循环就又是"注释当契约"（正是本类存在的理由）。
+        /// </summary>
+        private static IEnumerable<(int Line, string Key, string Value)> Entries(string text)
+        {
+            int n = 0;
             foreach (string raw in text.Split('\n'))
             {
+                n++;
                 string line = raw.Trim();
                 if (line.Length == 0 || line.StartsWith("#"))
                     continue;
                 int idx = line.IndexOf('=');
                 if (idx <= 0)
                     continue;
-                map[line.Substring(0, idx).Trim()] = line.Substring(idx + 1).Trim();
+                yield return (n, line.Substring(0, idx).Trim(), line.Substring(idx + 1).Trim());
             }
-            return map;
+        }
+
+        /// <summary>
+        /// 键在文件里<b>最后一次</b>出现的行号（1 基）；没有该键 = 0。
+        /// 键大小写口径同 <see cref="Parse"/>（<c>OrdinalIgnoreCase</c>）。
+        /// ★ 只用于"两个键谁后写"的判定；取值的最后一份仍由 <see cref="Parse"/> 的键表给出。
+        /// </summary>
+        internal static int LastLineOf(string text, string key)
+        {
+            int last = 0;
+            foreach (var e in Entries(text))
+                if (e.Key.Equals(key, StringComparison.OrdinalIgnoreCase)) last = e.Line;
+            return last;
         }
 
         /// <summary>

@@ -335,16 +335,46 @@ internal static class Program
             return ExitCodes.Usage;
         }
 
+        // ★ 只读命令（含 snapshot）允许通道层对"没答回来"重试一次；
+        //   state/tunnel 命令一律不重试 —— connect 可能已经执行过，重发等于再拨一次。
+        bool readLevel = info?.Danger == Danger.Read;
         AppServiceChannel.Reply r = await AppServiceChannel.SendAsync(
-            arg.Length == 0 ? cmdName : $"{cmdName} {arg}", pfn, timeoutOverride ?? DefaultTimeoutSec);
+            arg.Length == 0 ? cmdName : $"{cmdName} {arg}", pfn, timeoutOverride ?? DefaultTimeoutSec,
+            retryReadOnly: readLevel);
+
+        // ★ snapshot 是状态类输出的唯一来源：把结构化快照解析出来，
+        //   并按 failure 分类给退出码（没配置=11 / 需用户=12 / 可重试=13 …）。
+        StateInfo? state = null;
+        int code = r.Code;
+        if (r.Code == ExitCodes.Ok && IsSnapshot(cmdName))
+        {
+            state = StateJson.TryParse(r.Text);
+            if (state is not null) code = StateJson.ExitCodeFor(state);
+        }
 
         if (json)
         {
-            Console.WriteLine(CommandCatalog.ReplyJson(cmdName, arg, r.Code, r.Text, notes.Count > 0 ? notes : null));
-            return r.Code;
+            // ★ 兼容性：前六个字段与顺序不变；state 存在时只在尾部追加结构化字段。
+            //   snapshot 即使带 failure 也是"服务端答了"，所以 answered 显式给 true。
+            Console.WriteLine(CommandCatalog.ReplyJson(cmdName, arg, code, r.Text,
+                notes.Count > 0 ? notes : null, state, state is null ? null : true));
+            return code;
         }
 
-        if (r.Code == ExitCodes.Ok)
+        // snapshot 的 stdout 保持服务端原文（成功/失败都一样，脚本可继续按 JSON 解）；
+        // 人读的分类与建议动作只走 stderr。
+        if (state is not null)
+        {
+            Console.WriteLine(r.Text);
+            if (state.Failure is { } f)
+            {
+                Console.Error.WriteLine($"[snapshot] {StateJson.Describe(state)}");
+                Console.Error.WriteLine(StateJson.NextHint(f));
+            }
+            return code;
+        }
+
+        if (code == ExitCodes.Ok)
         {
             Console.WriteLine(r.Text);
             return ExitCodes.Ok;
@@ -372,6 +402,10 @@ internal static class Program
             Console.Error.WriteLine($"  注：{CommandCatalog.ExitCodeNote}");
         return r.Code;
     }
+
+    /// <summary>这条命令是不是状态快照动词（别名归一后判等）。</summary>
+    private static bool IsSnapshot(string name) =>
+        string.Equals(CommandCatalog.Canonical(name), "snapshot", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// 单条命令的说明（<c>help connect</c>）。

@@ -56,10 +56,16 @@ namespace ClashUWP.Backend
                     //   热重载若漏叠 DNS 覆盖，会把用户配置打回订阅原文，直到下次连接。
                     DnsConfig dnsCfg = LocalSettings.DnsConfigEnabled ? DnsConfig.Load() : new DnsConfig();
                     string pool6 = dnsCfg.EffectiveFakeIpRange6(LocalSettings.Ipv6FakeRange);
+                    // ★【Docs/96 · A 臂】interface-name 也必须同源：插件进程在 Start 之前采到
+                    //   物理出口后写进 LocalState\physical-egress.txt，这里读<b>同一份记录</b>。
+                    //   漏传的后果不是"少一格"：mihomo 的 ApplyConfig 会无条件
+                    //   Store(general.Interface)，前台热重载一旦把这一格洗掉，
+                    //   插件刚钉好的出口就清空，直到下一次连接才回来（同一个开关两种行为）。
                     effective = KernelConfig.Transform(raw, AppSplit.Load(),
                         LocalSettings.DnsConfigEnabled ? dnsCfg : null,
                         LocalSettings.Ipv6, pool6,
-                        out string splitNote, out string dnsNote);
+                        out string splitNote, out string dnsNote,
+                        PhysicalEgress.ReadPersistedName());
                     RollingLog.Info("config",
                         $"热重载配置已重生成 应用分流={splitNote}；DNS 覆盖={dnsNote} v6pool={pool6}");
                 }

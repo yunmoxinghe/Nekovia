@@ -685,3 +685,142 @@ One limitation we cannot promise away: the subscription provider and the node op
 ```
 
 表单若另有一栏自由留言/附件说明，补一句：`A Partner Center support ticket for the same request is open: 2610230060002631 (2026-10-23, App Management). Per the guidance we have seen the waiver must be enabled on the product before we upload the package containing the hidden entry, so we are holding the upload until you confirm.`
+
+---
+
+## 十二、2026-11-11 轮回表：工单回了，而且**带着一次真拒绝**（★ 口径必须换，§11.5 那份不能再照粘）
+
+### 12.0 这次回音是谁、回了什么（一手原文与逐条取证在 [Docs/89 §一 / §二](89-商店一手拒绝原文-单入口临时版出包-九项表怎么填-1.0.158.md)）
+
+- 回的是**工单** `2610230060002631`（2026-10-23 提，第 19 天回），发件 `supportmail@techsupport.microsoft.com`（DevCenter Support），**不是** §十/§十一 那条 `reportapp` 线程。
+- 信里装着**两件不同的事**：① 一次认证未通过，点名 `Policies 10.6.3 Capabilities` + `10.1.1.11 On Device Tiles`，申诉去向又指回 `reportapp@microsoft.com`；② 工程团队要 6–9 格材料才继续启用豁免。1–5 格**微软已替我们填好**。
+- ★ 她那句"您的提交被拒是因为缺少与 Headless App 配置相关的权限，**对吗？**"是**问句**（英文原句以 `is that correct?` 收尾）。**"因为缺豁免所以被拒"目前没有任何一手文字支撑**，回表里别把它当已确认的因果写进去。
+- ★ **那两个政策编号在公开政策页查不到**：v7.20 现行页与归档 v7.16.1 两版都逐字打开过 —— `10.6 Capabilities` 整节只有一段、无 `.3` 子条；`10.1.1` 是 8 条无编号 bullet、无 `.11`；全页搜 `On Device Tiles` **0 命中**。⇒ **本轮所有对外文本一律引用条文原文或不引用编号**，别写"per policy 10.6.3"。
+
+### 12.1 口径为什么必须换（这是本节存在的全部理由）
+
+§11.5 第 7 格第一句是 `Our manifest has two Application entries and only the secondary one is hidden.`
+**现在这句话不成立了**：为了让商店先过，1.0.158.0 出的是**单入口包**（第二个入口整块撤下，`vpnClient` 挂回唯一可见入口）。
+⇒ 表里再写"两个入口、隐藏了第二个"就是给审核侧一份**和上传的包不符**的描述。新的说法：**当前包里没有隐藏入口；我们申请豁免是为了在下一个版本把它加回来。**
+
+### 12.2 逐格可粘贴纯文本（★ 用这份，别用 §11.5）
+
+1. App name
+
+```
+ClashUWP
+```
+
+2. Store ID
+
+```
+9NV6BMCQ21G1
+```
+
+3. Privacy Policy URL
+
+```
+https://github.com/yunmoxinghe/ClashUWP/blob/main/Docs/PrivacyPolicy.md
+```
+
+4. Developer Website (if any)
+
+```
+https://github.com/yunmoxinghe/ClashUWP
+```
+
+5. Support Contact (if any)
+
+```
+yunmoxinghe@outlook.com
+```
+
+6. Please confirm the provided Privacy Policy URL and Developer Website/Support Contact are included in the product submission
+
+★ 两版选一发，**按属性页那两格的真状态选**（政策 URL 那一处 2026-11-05 已实机落地，走的是 URL 分支不是自由文本，见 §11.3 第 2 条）：
+
+**6-a —— 属性页「网站 / 支持联系方式」两格确实已填**（在你已登录的会话里看一眼才算，我核不到）：
+
+```
+Confirmed. The privacy policy URL in item 3 is entered in this product's submission on the Store listing's "Privacy policy and custom terms" page using the URL field (not the free-text option). The website in item 4 and the support contact in item 5 are entered on the submission's Properties page.
+```
+
+**6-b —— 那两格还没填 / 页面上找不到**（诚实版，信息量比光秃秃的 "Will be entered" 大）：
+
+```
+Partly. The privacy policy URL in item 3 is already in the submission: the Store listing's "Privacy policy and custom terms" page uses the URL field with exactly that link (it previously used the free-text option; that text was replaced by the hosted page). The website in item 4 and the support contact in item 5 are published on that privacy policy page and in the public repository, and I am adding them to the submission's Properties page fields as well. I would rather say "not yet" here than confirm a field I have not filled.
+```
+
+7. Why does your app require to work this way with headless execution and how you are using it?
+
+```
+First, so your read of the package is not wrong: the package currently in certification (version 1.0.158.0) contains exactly ONE Application entry, it is visible in the Start menu, and it declares no AppListEntry attribute at all. There is nothing hidden in the package we submitted, which is why we did not wait for the waiver before uploading it.
+
+We are asking for the waiver for the NEXT version. The app is a VPN client whose data plane is a windows.backgroundTasks / <uap:Task Type="vpnClient"/> protocol plugin. In the current single-entry shape that plugin is hosted in the same process as the user interface, and measured on a real machine that costs a defect: closing the app window makes the platform cancel the session and re-dial, and for about two seconds the user's traffic goes out on the clear network while the UI still looks connected. A VPN that silently unprotected traffic for two seconds every time you close the window is a safety problem, not a cosmetic one.
+
+The fix the platform itself documents is a second Application entry that hosts only the vpnClient task, so the session survives the UI process. Microsoft's own sample does exactly this: microsoft/UwpVpnPluginSample, CSharp/TestVpnPluginApp/Package.appxmanifest declares a second <Application Id="Plugin"> with AppListEntry="none" carrying the vpnClient task, commented "vital to keep them running in two separate processes, so if one is closed, it won't terminate the other".
+
+We tried to avoid needing the waiver at all, and both alternatives fail at manifest registration on a real machine (error 0x80080204, from the registry step, not from a design opinion):
+- keeping one entry and marking it uap10:SupportsMultipleInstances="true" while the vpnClient extension still declares Executable is rejected: "cannot specify an executable when SupportsMultipleInstances is true";
+- keeping multi-instance and removing that Executable is also rejected: "this task type requires a custom background task host".
+So for a vpnClient plugin, a custom host declaration and multi-instance cannot coexist. That leaves either shipping a dead Start-menu tile for a host entry that has no UI and nothing to click, or hiding it.
+
+What the hidden entry does: nothing a user can invoke. No UI, no command, no tile, and it is only ever activated by the VPN platform for a session the user started. Everything a reviewer or a user can actually do with ClashUWP is done through the single visible entry, so the product remains fully testable through it.
+
+So the request is narrow: not "let us ship a headless app", but "let us hide one manifest entry whose only purpose is to keep a VPN session alive, and which the platform's own sample hides the same way".
+```
+
+8. We would also like to understand why this is essential for users since it bypasses Store controls meant to empower and inform users?
+
+```
+The control at stake is "every application in the package shows up as a launchable tile". In this package that control buys the user nothing and misleads them: the second entry has no UI and no command, so its tile would be a dead tile that looks like a broken app, and most users would read one product as two.
+
+The honest comparison is between two states of the same product, and we are currently living in the worse one:
+- without the waiver we ship the single-entry package now in certification, which passes the tile rule and pays for it with the two-second unprotected window every time the user closes the app;
+- with the waiver we hide a non-launchable host, and the user keeps the protection they installed a VPN for.
+
+Nothing that actually informs or empowers the user is lost either way:
+- the session is visible and stoppable in Windows Settings > Network & internet > VPN, which is the operating system's own surface for this plugin class, and it can be disconnected there without opening our app;
+- the app shows live connection state and posts a status notification carrying a disconnect action;
+- the restricted capability networkingVpnProvider is declared and justified in the submission, so the platform's own review still sees exactly which entry point is in use;
+- the privacy policy in item 3 says in plain language what the background component is, when it runs and what it sends where.
+
+One correction rather than a claim: we cannot confirm from the certificate report that this submission failed because the waiver was missing. The report cites two policy numbers, and we checked the published policies (version 7.20 and the archived 7.16.1): section 10.6 "Capabilities" has no sub-clause .3, 10.1.1 is an unnumbered list of eight bullets, and the phrase "On Device Tiles" does not appear in either document. If those numbers come from an internal rule set, we would like the text of the rule so our next submission addresses it instead of guessing at it.
+```
+
+9. What does the background app do and how are you limiting it to only what's necessary to protect user safety and privacy?
+
+```
+What it does: only the vpnClient protocol plugin, i.e. routing, DNS handling and forwarding of the traffic the tunnel captures, according to the rules in the user's own subscription. It is activated by the VPN platform, and only for a session the user started.
+
+How it is limited:
+- One background task, one trigger. <uap:Task Type="vpnClient" /> is the only task declared in the manifest. There is no time-triggered, maintenance, push or background-execution task and no startup-task registration.
+- Least privilege. The package declares internetClient, internetClientServer, privateNetworkClientServer and the restricted capability networkingVpnProvider. It does not declare runFullTrust or broadFileSystemAccess, and has no packagesManagement or appDiagnostics access.
+- No data leaves toward us. Zero telemetry, no analytics, advertising or crash SDK, and no code path that contacts a developer server; the source repository in item 4 is public precisely so this claim can be checked. Everything the app stores (subscription URLs and the configurations they deliver, settings, and local rolling logs) stays in the package's own LocalState folder and is removed on uninstall, so there is no server-side record for us to hold or delete.
+- Bounded outbound destinations. Requests can only reach: the host of the subscription URL the user typed; the proxy servers the user's subscription declares; a small set of connectivity probes that are bare TCP handshakes with no payload and no identifying information (223.5.5.5, 119.29.29.29, 114.114.114.114, 223.6.6.6, 119.28.28.28, 8.8.8.8, 1.1.1.1 and www.baidu.com), used solely to decide whether to redial or to tear down; DNS-over-HTTPS resolvers (doh.pub, dns.alidns.com, 223.5.5.5, 223.6.6.6), which carry the domain names being resolved and which the user can replace; and one status-code-only latency-test URL, http://www.gstatic.com/generate_204, issued through the user's own nodes. All of these are enumerated in the privacy policy, together with a table of who can see what at each step.
+- The local control plane stays local. The embedded kernel's REST controller binds to 127.0.0.1 only, so the tunnel is not exposed to the LAN or the internet.
+- User-visible and user-stoppable, as described in item 8.
+
+One limitation we cannot promise away: the subscription provider and the node operator are services the user chooses; their retention policies are disclosed in the privacy policy but are not ours to control.
+```
+
+### 12.3 本轮附在表末的两句话（替掉 §11.5 那句"we are holding the upload"）
+
+那句 `we are holding the upload until you confirm` **现在是假话了** —— 包已经上传并在认证里。换成这两句：
+
+```
+Two status notes, so the table is not read against a stale package: (1) the package in certification today is the single-entry build 1.0.158.0 and contains no hidden entry, so this request is for the follow-up version, not for the one under review; (2) the same request is open as Partner Center ticket 2610230060002631 (2026-10-23, App Management), which is where this table came from - please keep one thread, whichever is easier.
+```
+
+### 12.4 发送次序（与"商店先过"这件事的关系）
+
+1. **单入口包（1.0.158.0）照常提交认证** —— 它不含隐藏入口，**不需要**豁免就能过包验收；这一版的作用是把产品从"被拒"里拿出来，让商店链接不断。
+2. **回这张表**（同一工单线程，收件人保持原线程）。
+3. 豁免**打到产品**之后：revert 清单那次提交 ⇒ 臂 C 形状、夹具三条判据跟着改回、重新出包并**装机复验**那 2 s 间隙确实没了，再上传（Docs/89 §七 写了恢复路径的六步）。
+4. 若第 3 步之前又要出新版本号，**不要**把隐藏入口提前塞进包 —— 判据是 Docs/47 §五·丙 那条：豁免没落地时同一个臂 C 包重试多少次都会停在同一个错误上。
+
+### 12.5 本节的可复核性
+
+- **一手**：工单邮件全文（中英同一封，含两个编号的原句、`is that correct?` 那个问句、九格原文与 1–5 已被微软填好的状态）由用户 2026-11-10 转来；政策页两版逐字打开（v7.20 现行、v7.16.1 归档）；单入口形状与包内清单核验见 [Docs/89 §四 / §六](89-商店一手拒绝原文-单入口临时版出包-九项表怎么填-1.0.158.md)；臂 A/B 的 `0x80080204` 与 2 s 间隙是 Docs/53 的本机实测。
+- **仍待你确认**：第 6 格选 6-a 还是 6-b —— 属性页那两格只有在你已登录的 Partner Center 会话里才看得见；§11.3 第 3 条记过点位（顶部与"年龄分级/套餐/提交选项"并排的**属性**页签，找"网站"和"支持联系方式"）。
+- **不是结论**：这次拒绝到底是不是因为缺豁免（§12.0）；第 7/8 格里对审核侧读法的猜测（Docs/89 §二 那条 `circumvent operating system checks for capability usage` 是**我的推断**，本节正文里**没有**引用它，故不必担心文本把它当微软的意思讲了）。

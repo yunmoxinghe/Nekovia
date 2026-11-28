@@ -86,12 +86,18 @@ namespace ClashUWP.Vpn
             sb.Append($"出口[{(noOwner ? "读不到" : owner)}] 自评[{level}] 探针[");
 
             bool anyProbeOk = false;
+            int tested = 0;
             foreach ((string host, string port) in Candidates)
             {
                 string r = await TcpProbeAsync(host, port, CandidateTimeoutMs);
-                if (r == "OK") anyProbeOk = true;
+                tested++;
                 sb.Append($"{host}:{port}={(r == "OK" ? "OK" : "×")} ");
+                // ★【1.0.156 · P5】OR 语义下第一个成功就是结论 —— 以前还要把剩下 5 个
+                //   各等 2.5 秒超时跑完（最坏 15 秒），而这一路同时挂在前后台两个进程上。
+                if (r == "OK") { anyProbeOk = true; break; }
             }
+            // detail 契约保留"已测项"；没跑完的点名一句，别让日志读成"全测了都失败"。
+            if (tested < Candidates.Length) sb.Append($"…（其余 {Candidates.Length - tested} 项未测） ");
             sb.Append(']');
 
             // ★ 平台自评只认 InternetAccess：ConstrainedInternet（ captive portal / 部分连通）

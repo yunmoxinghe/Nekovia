@@ -33,6 +33,12 @@ internal static class Doctor
     private static readonly List<string> FreeNotes = [];
 
     /// <summary>
+    /// 阶段 3/4 读到的结构化快照。null = 通道不通或 snapshot 解析失败。
+    /// --json 时把 phase/kernelReachable/quality/failure 追加进顶层，脚本不必二次解析 text。
+    /// </summary>
+    private static StateInfo? _state;
+
+    /// <summary>
     /// 阶段编号是固定的：1 包发现 · 2 WinRT/AOT 通路 · 3 AppService 通道 · 4 内核应答 ·
     /// 5 系统 profile · 6 数据面连通（只有给了 --target 才跑）。
     /// 每阶段一行 <c>阶段N · [PASS|FAIL|SKIP] · 结论 · 下一步</c>，扫一眼就知道断在哪。
@@ -48,6 +54,7 @@ internal static class Doctor
         _json = json;
         Stages.Clear();
         FreeNotes.Clear();
+        _state = null;
         if (timeoutOverride is > 0) _timeout = timeoutOverride.Value;
         string? err = ParseFlags(flags);
         if (err is not null)
@@ -91,30 +98,47 @@ internal static class Doctor
             "要逐项验 AOT 投影请跑 selftest");
 
         // ── 阶段 3+4 · AppService 通道 + 内核应答 ──────────────────────
-        // kernelAwake / anyConnected 要留到阶段 5 之后一起判：
+        // ★ 状态判据只认 snapshot：它是主应用与界面同一份投影。
+        //   不再从 status 的人读原文里嗅 "mode=" 前缀 —— 服务端改一行文本，那个判据就会静默失效。
+        // kernelAwake / anyConnected 留到阶段 5 之后一起判：
         //   没连着的时候内核本来就不跑，"9090 拒连"是<b>空闲态</b>不是故障；
         //   只有"会话显示已连接、内核却不应答"才是真问题。
-        //   早先的版本一看到内核不应答就记 issue，结果每次体检都报忧 —— 判据缺了参照物。
         bool kernelAwake = false, anyConnected = false;
-        AppServiceChannel.Reply status = await AppServiceChannel.SendAsync("status", pfnUsed, _timeout);
-        string statusText = OneLine(status.Text);
-        if (status.Code == ExitCodes.Ok)
+        AppServiceChannel.Reply snap = await AppServiceChannel.SendAsync(
+            "snapshot", pfnUsed, _timeout, retryReadOnly: true);
+        _state = snap.Code == ExitCodes.Ok ? StateJson.TryParse(snap.Text) : null;
+        if (snap.Code == ExitCodes.Ok)
         {
-            Line(3, "PASS", "AppService 通道连通，主应用已应答", "");
-            // 内核没起来时服务端也<b>正常回话</b>（回的是失败原因），所以第 4 步看的是<b>回话形状</b>，
-            // 不是"有没有报错字样"。实测踩过：内核没跑时回 "status 查询失败: …积极拒绝…"，
-            // 当时用"不含 refused/异常/不可达 就算通"判成了 PASS —— 判据写反了。
-            // 现在按服务端 RunStatusAsync 的成功格式判：成功必然是 "mode=… | log-level=… | interface-name=…"。
-            kernelAwake = statusText.StartsWith("mode=", StringComparison.Ordinal);
-            Line(4, kernelAwake ? "PASS" : "WARN", kernelAwake
-                ? $"内核运行态：{statusText}"
-                : $"内核未应答（REST 9090 拒连）：{statusText}",
-                kernelAwake ? "" : "结合阶段5 判：没连着时这是空闲态；连着却这样 = 内核没起来，数据面一定不通");
+            if (_state is not null)
+            {
+                kernelAwake = _state.KernelReachable;
+                anyConnected = string.Equals(_state.Phase, "Connected", StringComparison.Ordinal);
+                Line(3, "PASS", $"AppService 通道连通，主应用已应答（{StateJson.Describe(_state)}）", "");
+                Line(4, kernelAwake ? "PASS" : "WARN", kernelAwake
+                    ? $"内核可达（quality={_state.Quality} groupsValid={_state.GroupsValid} " +
+                      $"trafficValid={_state.TrafficValid}）"
+                    : $"内核不可达（kernelReachable=false quality={_state.Quality}）",
+                    kernelAwake ? "" : "结合阶段5 判：没连着时这是空闲态；连着却这样 = 内核没起来，数据面一定不通");
+                if (_state.Failure is { } f)
+                {
+                    FreeNotes.Add(StateJson.NextHint(f));
+                    // ★ 快照是权威判据：它报告的 failure 必须让 VERDICT 变 issues，
+                    //   哪怕阶段 3–5 各自都 PASS（例如 profile 平台侧缺失、订阅读不出）。
+                    notes.Add($"状态快照报告失败: {f.Code}/{f.Category}");
+                }
+            }
+            else
+            {
+                Line(3, "PASS", "AppService 通道连通，主应用已应答", "");
+                Line(4, "WARN", "snapshot 原文无法解析：这一轮判不了内核活性",
+                    "跑 clashuwp-cli snapshot --json 看原文；反复如此说明 CLI 解析器或主应用契约漂了");
+                notes.Add("snapshot 无法解析");
+            }
         }
         else
         {
-            Line(3, "FAIL", $"通道不通（exit={status.Code}）：{statusText}",
-                status.Code == ExitCodes.AppUnreachable
+            Line(3, "FAIL", $"通道不通（exit={snap.Code}）：{OneLine(snap.Text)}",
+                snap.Code == ExitCodes.AppUnreachable
                     ? "主应用没在跑或装的版本没声明 ClashUWP.Debug —— 确认主包版本 ≥ 带 AppService 的那版；" +
                       "隧道出问题时改用文件回路 LocalState\\debug-cmd.txt（不依赖任何 IPC 通路）"
                     : "见 --help 的退出码表");
@@ -125,13 +149,15 @@ internal static class Doctor
         // ── 阶段 5 · 系统 VPN profile ──────────────────────────────────
         // 判据同样按服务端 ListOurProfilesAsync 的返回形状：
         //   有 profile ⇒ "共 N 条：…"；一条都没有 ⇒ "本包名下没有任何 profile"。
-        AppServiceChannel.Reply profiles = await AppServiceChannel.SendAsync("profiles", pfnUsed, _timeout);
+        AppServiceChannel.Reply profiles = await AppServiceChannel.SendAsync(
+            "profiles", pfnUsed, _timeout, retryReadOnly: true);
         string profilesText = OneLine(profiles.Text);
         if (profiles.Code == ExitCodes.Ok)
         {
             bool hasOne = profilesText.StartsWith("共", StringComparison.Ordinal);
-            bool connected = profilesText.Contains("状态=Connected", StringComparison.Ordinal);
-            anyConnected = connected;
+            // ★ 连接态的唯一判据仍是 snapshot 的 phase；profile 列表只回答"有没有注册 profile"，
+            //   不再从它的原文里嗅 "状态=Connected"（那会让同一件事有两个判据）。
+            bool connected = anyConnected;
             // 服务端会把试连用的临时 profile 标成 "[探测残留]" —— 它们本该在 probe 跑完自删，
             // 留下了就是"上一轮 probe 没收尾"，会出现在快速设置面板里，得让人知道。
             bool residue = profilesText.Contains("探测残留", StringComparison.Ordinal);
@@ -158,7 +184,7 @@ internal static class Doctor
         // 阶段 4 的 WARN 到这里才有参照物可判（通道通才有 kernelAwake 与 anyConnected 两个事实）：
         //   · 没连着 + 内核不应答 ⇒ 空闲态，不记 issue（不然每次体检都无病呻吟）；
         //   · 连着 + 内核不应答 ⇒ 真故障：前台说在跑，REST 却拒连，数据面必然不通。
-        bool channelOk = status.Code == ExitCodes.Ok;
+        bool channelOk = snap.Code == ExitCodes.Ok;
         if (channelOk && !kernelAwake)
         {
             if (anyConnected) notes.Add("会话已连接但内核不应答");
@@ -235,7 +261,10 @@ internal static class Doctor
               .Append("]");
             sb.Append(",\"notes\":[")
               .Append(string.Join(",", FreeNotes.Select(x => "\"" + CommandCatalog.JsonStr(x) + "\"")))
-              .Append("]}");
+              .Append(']');
+            // ★ 兼容性：以上字段与顺序不变；快照可用时只在尾部追加结构化字段。
+            if (_state is not null) StateJson.AppendJsonFields(sb, _state);
+            sb.Append('}');
             Console.WriteLine(sb.ToString());
         }
         return code;

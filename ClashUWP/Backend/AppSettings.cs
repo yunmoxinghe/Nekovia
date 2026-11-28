@@ -33,8 +33,9 @@ namespace ClashUWP.Backend
         //   <b>三个</b>地方：字段初值、LoadAsync 开头那份局部初值、以及"没有文件"时那次 Apply。
         //
         // 【为什么现在才收】1.0.132 那次是分叉被实测出来才动的（Docs/71）；这轮把同一条纪律
-        //   铺到其余把手上。其中 <c>subAutoHours</c> 是真有一对读写两边各写一遍字面量：
-        //   写侧用 <c>SubscriptionManager.AutoHoursKey</c>，读侧以前直接写 "subAutoHours" ——
+        //   铺到其余把手上。其中自动更新档位是真有一对读写两边各写一遍字面量
+        //   （旧名 <c>subAutoHours</c>；★【1.0.156】改为 <c>subAutoMinutes</c>）：
+        //   写侧用 <c>SubscriptionManager.AutoMinutesKey</c>，读侧以前直接写字面量 ——
         //   改常量的那一次，界面照样写、前台照样读不到，症状与 ipv6 那次同形。
         //   现在读侧引用同一个常量。
         //
@@ -53,13 +54,17 @@ namespace ClashUWP.Backend
         /// <summary>快速设置面板多条目的缺省：<b>关</b>（平台限制见 <see cref="PanelMultiEntry"/>）。</summary>
         internal const bool DefaultPanelMultiEntry = false;
         /// <summary>
-        /// <c>subAutoHours</c> 的键名 —— ★【1.0.133】别名，不是第二份定义：
+        /// <c>subAutoMinutes</c> 的键名 —— ★【1.0.133】别名，不是第二份定义：
         /// 写侧（<c>SubscriptionManager</c> 界面那支）与读侧（本类）必须同名，
         /// 口径同 <see cref="Ipv6Key"/>。
+        /// ★【1.0.156】档位单位从小时改成分钟（新增 15 分钟档）。旧键
+        ///   <c>subAutoHours</c> 仍兼容读入，见 <see cref="LegacySubAutoHoursKey"/>。
         /// </summary>
-        internal const string SubAutoHoursKey = SubscriptionManager.AutoHoursKey;
+        internal const string SubAutoMinutesKey = SubscriptionManager.AutoMinutesKey;
+        /// <summary>★【1.0.156】旧键（小时）。只在读侧做兼容折算，不再写入。</summary>
+        internal const string LegacySubAutoHoursKey = SubscriptionManager.LegacyAutoHoursKey;
         /// <summary>订阅自动更新的缺省：<b>关</b>，即 <see cref="SubscriptionAutoPolicy.Off"/>。</summary>
-        internal const int DefaultSubAutoHours = SubscriptionAutoPolicy.Off;
+        internal const int DefaultSubAutoMinutes = SubscriptionAutoPolicy.Off;
         /// <summary>
         /// 前台侧这些读数的日志通道名（进滚动日志第二个字段，落到 <c>app.log</c>）。
         /// ★【1.0.133】一处定义，理由同插件侧 <see cref="LocalSettings.SettingsLogChannel"/>：
@@ -105,7 +110,10 @@ namespace ClashUWP.Backend
         internal static bool PanelMultiEntry = DefaultPanelMultiEntry;
 
         /// <summary>
-        /// ★【1.0.119】订阅<b>定时自动更新</b>的间隔（小时）。<c>0</c>（默认）= 关闭。
+        /// ★【1.0.119】订阅<b>定时自动更新</b>的间隔（<b>分钟</b>）。<c>0</c>（默认）= 关闭。
+        /// ★【1.0.156】单位从小时改为分钟，新增 15 分钟档（<c>TimeTrigger</c> 的官方下限）。
+        ///   落盘键是 <c>subAutoMinutes</c>；已装机文件里的旧键 <c>subAutoHours</c> 读入时
+        ///   按小时折算（见 <see cref="SubscriptionAutoPolicy.ResolveStored"/>），旧值不会变档。
         ///
         /// 【为什么默认关】开着的后果不是"多下一次 HTTP"：它走的是
         ///   <c>FetchAsync(activate:true)</c> 那一整支 —— 写 <c>config.yaml</c>、
@@ -113,14 +121,14 @@ namespace ClashUWP.Backend
         ///   和在会话期造出删不掉的僵尸条目（Docs/45 §七.3）。凡是有这种副作用的自动任务，
         ///   默认值必须是"什么都不做"，由用户当场勾选。
         ///
-        /// 【怎么打开】界面上订阅页那一排按钮（写 <c>subAutoHours=6</c> 之类），
+        /// 【怎么打开】界面上订阅页那一排按钮（写 <c>subAutoMinutes=360</c> 之类），
         ///   或直接往 <c>settings.txt</c> 写一行。认不出来的值一律当 0，
-        ///   <b>不"就近取一档"</b>（判据见 <see cref="SubscriptionAutoPolicy.NormalizeHours"/>）。
+        ///   <b>不"就近取一档"</b>（判据见 <see cref="SubscriptionAutoPolicy.NormalizeMinutes"/>）。
         ///   执行环在 <see cref="SubscriptionAutoUpdater"/>，到点/退避的判据在
         ///   <see cref="SubscriptionAutoPolicy"/>（★ 1.0.122 起<b>没有</b>"会话中不动手"那条护栏，
         ///   连着 VPN 也照样更新；改掉的到底是什么由 1.0.123 的生效阶梯决定，见 Docs/64）。
         /// </summary>
-        internal static int SubAutoHours = DefaultSubAutoHours;
+        internal static int SubAutoMinutes = DefaultSubAutoMinutes;
 
         /// <summary>
         /// ★【1.0.126 · IPv6 界面出口】隧道对 IPv6 的处理档位（0/1/2，判据本体在
@@ -128,7 +136,7 @@ namespace ClashUWP.Backend
         ///
         /// 【为什么前台要再读一遍】这一档以前<b>只能手改 <c>settings.txt</c></b>，界面上
         ///   连"现在是哪一档"都画不出来。加了按钮就必须现读：按钮亮在错误的档位上
-        ///   比不亮更糟（口径同 <see cref="SubAutoHours"/>）。
+        ///   比不亮更糟（口径同 <see cref="SubAutoMinutes"/>）。
         /// 【为什么这不叫两套真值表】★【1.0.132 订正】原文那句"夹紧用的是<b>同一个</b>
         ///   <see cref="SettingsParse.Int"/> 调用（0..2）"是错的形状：调用同一个函数，
         ///   <b>回落值却是各写各的</b> —— 这里写死 <c>0</c>，插件侧传的是字段初值 <c>Ipv6</c>。
@@ -160,7 +168,7 @@ namespace ClashUWP.Backend
         ///   那时只有一个调用点所以看不出来；现在有三个
         ///   （<c>Diagnostics.MaybeRunProbesAsync</c>、<c>Diagnostics.ArmAutoUpdaterAsync</c>、
         ///   界面挂载时那一次），于是会出现：A 调用刚清完默认、正 await 文件，
-        ///   B 调用（或界面）在这一瞬读到 <c>SubAutoHours=0</c> ——
+        ///   B 调用（或界面）在这一瞬读到 <c>SubAutoMinutes=0</c> ——
         ///   按钮画成「关闭」而环按 6 小时跑，或反过来。这正是本项目反复治的
         ///   "界面与后台各认一个值"，只是这次是时序造的。
         /// </summary>
@@ -168,7 +176,7 @@ namespace ClashUWP.Backend
         {
             bool autoProbe = DefaultAutoProbe;
             bool panelMultiEntry = DefaultPanelMultiEntry;
-            int subAutoHours = DefaultSubAutoHours;
+            int subAutoMinutes = DefaultSubAutoMinutes;
             int ipv6Arm = LocalSettings.Ipv6ArmDefault;
             string source = LocalSettings.SourceDefault;
             bool warnPanel = false;
@@ -185,7 +193,7 @@ namespace ClashUWP.Backend
                     // ★【1.0.133】其余三格也不再各写一遍字面量：局部初值、这一行、字段初值
                     //   引用的是同一批常量（"没文件"与"文件里没这个键"必须是同一个回落，
                     //   口径同插件侧 Load() 开头那次 ResetToDefaults）。
-                    Apply(DefaultAutoProbe, DefaultPanelMultiEntry, DefaultSubAutoHours,
+                    Apply(DefaultAutoProbe, DefaultPanelMultiEntry, DefaultSubAutoMinutes,
                         LocalSettings.Ipv6ArmDefault, LocalSettings.SourceDefault);
                     Log();
                     return;
@@ -199,16 +207,21 @@ namespace ClashUWP.Backend
                 panelMultiEntry = SettingsParse.Bool(map, PanelMultiEntryKey, DefaultPanelMultiEntry, FrontLogChannel);
                 // ★ 档位归一在 SubscriptionAutoPolicy 里（白名单外一律"关"），
                 //   这里不写第二套：SettingsParse.Int 只管"是不是整数"，
-                //   "6 小时还是 7 小时"这种业务档位不是它的职责。
-                //   ★【1.0.133】"关"那个数现在也有唯一名字：<see cref="DefaultSubAutoHours"/>。
+                //   "6 小时还是 15 分钟"这种业务档位不是它的职责。
+                //   ★【1.0.133】"关"那个数现在也有唯一名字：<see cref="DefaultSubAutoMinutes"/>。
                 //   ★★【1.0.133.1 装机订正】这里原本<b>没传</b> <paramref name="warnChannel"/> ——
                 //     21:42 那轮实物抓到的：`subAutoHours=abc` 回落成 0 却一行不出，
                 //     同轮的 <c>autoProbe=maybe</c> 与 <c>ipv6=7</c> 各出一行。
-                //     夹具全绿挡不住这一格：<c>AppSettings</c> 没有 link 进任何夹具，
-                //     夹具是<b>自己传</b>通道名去调 <c>NormalizeHours</c> 的，
-                //     所以"函数有声"与"这个调用点有声"是两件事 —— 后者只有上机才看得见。
-                subAutoHours = SubscriptionAutoPolicy.NormalizeHours(
-                    SettingsParse.String(map, SubAutoHoursKey, "", FrontLogChannel), FrontLogChannel);
+                //   ★★【1.0.156】两个键并存时按<b>文件里的行号</b>定胜负（追加语义 = 后写胜出）：
+                //     新键 <c>subAutoMinutes</c> 是 UI 的写入口；旧键 <c>subAutoHours</c> 只为
+                //     兼容已装机文件与"手工追加一行关掉"的调试习惯。规则在本类之外，
+                //     纯函数在 <see cref="SubscriptionAutoPolicy.ResolveStored"/>。
+                subAutoMinutes = SubscriptionAutoPolicy.ResolveStored(
+                    SettingsParse.LastLineOf(text, SubAutoMinutesKey),
+                    SettingsParse.String(map, SubAutoMinutesKey, "", FrontLogChannel),
+                    SettingsParse.LastLineOf(text, LegacySubAutoHoursKey),
+                    SettingsParse.String(map, LegacySubAutoHoursKey, "", FrontLogChannel),
+                    FrontLogChannel);
                 // ★【1.0.126】界面出口一加就有第三个读者；★【1.0.132】三处回落收成一处：
                 //   档位的键名、合法区间、缺省档、认不出时回落成哪一档全在
                 //   <see cref="ClashUWP.Vpn.LocalSettings.ParseIpv6Arm"/> 里（对照官方的理由见那里）。
@@ -223,7 +236,7 @@ namespace ClashUWP.Backend
                 RollingLog.Error(FrontLogChannel, SettingsParse.FileName, ex);
             }
 
-            Apply(autoProbe, panelMultiEntry, subAutoHours, ipv6Arm, source);
+            Apply(autoProbe, panelMultiEntry, subAutoMinutes, ipv6Arm, source);
 
             // ★【1.0.115】开启多条目时留一条显式警告：平台限制不会因为我们开了开关就消失。
             //   ★ 这条不能进 Apply：Apply 也用于"失败路径回默认"，那时 panelMultiEntry 是 false，
@@ -295,17 +308,17 @@ namespace ClashUWP.Backend
                 $"ipv6 档位写入 settings.txt：{Ipv6Key}={normalized}（src={Source}）");
         }
 
-        private static void Apply(bool probe, bool multiEntry, int hours, int ipv6, string src)
+        private static void Apply(bool probe, bool multiEntry, int minutes, int ipv6, string src)
         {
             AutoProbe = probe;
             PanelMultiEntry = multiEntry;
-            SubAutoHours = hours;
+            SubAutoMinutes = minutes;
             Ipv6Arm = ipv6;
             Source = src;
         }
 
         private static void Log() => RollingLog.Info(FrontLogChannel,
             $"src={Source} autoProbe={(AutoProbe ? 1 : 0)} panelMultiEntry={(PanelMultiEntry ? 1 : 0)} " +
-            $"subAutoHours={SubAutoHours} ipv6={Ipv6Arm}");
+            $"subAutoMinutes={SubAutoMinutes} ipv6={Ipv6Arm}");
     }
 }

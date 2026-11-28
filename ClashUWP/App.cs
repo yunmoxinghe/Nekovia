@@ -7,6 +7,7 @@ using Reactor.Uwp.Hosting;
 
 using Windows.ApplicationModel.Activation;
 using Windows.ApplicationModel.AppService;
+using Windows.ApplicationModel.Background;
 using Windows.Foundation.Collections;
 
 using ClashUWP.Backend;
@@ -29,6 +30,12 @@ namespace ClashUWP
     /// </summary>
     internal sealed partial class App : ReactorApplication<MainComponent>
     {
+        /// <summary>
+        /// 本进程只为一条通知动作而被拉起（没建过窗口）：退出时不写"正常退出"证据。
+        /// 见 <see cref="ExitIfHeadless"/> 与 Main 里 <c>Exiting</c> 钩子的判据。
+        /// </summary>
+        private static volatile bool _exitHeadlessWithoutCleanMark;
+
         public static void Main(string[] args)
         {
             // ★ 第一件事：起滚动日志（<c>LocalState\logs\app.log</c>）。
@@ -38,12 +45,28 @@ namespace ClashUWP
             RollingLog.Init(RollingLog.Role.App);
             // ★【1.0.143】把命令行原样记下来：这个 Main 是 UI 入口与 VpnHost 后台宿主
             //   <b>共用</b>的（见下面 2026-10-31 那段），而起 vpnClient 宿主时平台带的
-            //   是 <c>-ServerName:...!VpnHost</c> 一类的参数。以前两种形态在 app.log 里
+            //   是 <c>-ServerName:VpnHost.AppX…mca</c>（实测），UI 进程则是
+            //   <c>-ServerName:App.AppX…mca</c>。以前两种形态在 app.log 里
             //   长得一模一样，只能靠"同 pid 几百毫秒后出现 plugin.log 插件进程启动"猜；
             //   把 args 印出来，"这一只是不是后台宿主"变成一行就能读的事实。
             RollingLog.Info("app", $"启动 version={RollingLog.PackageVersion()} " +
                                    $"pid={System.Environment.ProcessId} " +
                                    $"args=[{string.Join(' ', args)}]");
+
+            // ★【更新自愈】同一个 Main 既是 UI 入口也是 vpnClient 宿主入口。
+            //   宿主退出不能被当成"上次正常退出"——否则更新强杀留下的痕迹会被抹掉。
+            UpdateRecovery.IsPluginHost = HostArgs.IsVpnHost(args);
+            // ★ 一行取证：args 原文已经在上面记过，这里再记判定结果，
+            //   下次装机看 app.log 就能确认"这只被当成 UI 还是宿主"，不必再靠猜。
+            RollingLog.Info("app", $"pluginHost={UpdateRecovery.IsPluginHost}（按 -ServerName 的值判定）");
+
+            // ★【定时自动更新】进程内 TimeTrigger 任务：只在非插件宿主进程注册。
+            //   放这里而不是 OnLaunched：无窗口的 AppService 实例不走 OnLaunched，
+            //   而它们同样可能承载系统派来的定时激活（激活入口见 OnBackgroundActivated）。
+            //   插件宿主在会话期间一直活着、正在转发包，不该再承担"应用不在时"的补充更新
+            //   （跨进程的配置/内核写入互斥也不成立）。
+            if (!UpdateRecovery.IsPluginHost)
+                BackgroundRefresh.Start();
 
             // 启动探针（纯读 profile，不碰路由）现在归后端，且<b>不再阻塞启动线程</b>：
             // 原先在这里同步 GetAwaiter().GetResult() 等 WinRT 异步，是 STA 上的标准死锁形状。
@@ -82,16 +105,28 @@ namespace ClashUWP
             {
                 // Deferred 给出收尾窗口的时限（通常几秒），我们不用它做重活，只记一行。
                 RollingLog.Info("lifecycle", "Suspending（app 将被挂起/节流）");
+                IsSuspended = true;
                 try { e.SuspendingOperation.GetDeferral().Complete(); }
                 catch { /* 不占这个窗口也一样能挂起 */ }
             };
             Windows.ApplicationModel.Core.CoreApplication.Resuming += (s, e) =>
             {
                 RollingLog.Info("lifecycle", "Resuming（app 恢复）");
+                IsSuspended = false;
+                // ★【1.0.141 · 状态通道】恢复必须立刻刷一次：挂起期间轮询停表，
+                //   而状态/内核都可能在这段时间里变过（会话被系统收走、内核重启）。
+                SignalResume();
+                // ★ 挂起期间 Task.Delay 停表，而订阅自动更新的"到点"只由文件 mtime 与现在时刻决定
+                //   ⇒ 恢复这一刻是最该立刻看一眼的时机（环没武装时 Kick 自己返回，插件宿主里无副作用）。
+                SubscriptionAutoUpdater.Kick("Resuming");
             };
             Windows.ApplicationModel.Core.CoreApplication.Exiting += (s, e) =>
             {
                 RollingLog.Info("lifecycle", "Exiting（app 正在退出）");
+                // 只有 UI 进程能代表"用户正常退出"；宿主进程退出不代表会话安全结束。
+                // ★ 只为通知按钮临时拉起的无窗口进程也不代表任何一次正常退出（见 ExitIfHeadless）。
+                if (!UpdateRecovery.IsPluginHost && !_exitHeadlessWithoutCleanMark)
+                    UpdateRecovery.MarkCleanExit();
             };
 
             Windows.UI.Xaml.Application.Start(_ => new App());
@@ -113,6 +148,192 @@ namespace ClashUWP
             //   OnLaunched 的 view（7516 直到 22:43:10 才挂上）。
             //   取证与判据：Docs/63 §1.2c 第 4 条、§六 第 1d 行。<b>改法未做</b>（要动入口形态，
             //   会连带臂 C 那条"宿主独立 pid"的装机判据），本批只把事实钉在代码旁边。
+        }
+
+        /// <summary>
+        /// ★【1.0.156】通知按钮（<c>activationType='background'</c>）的后台激活处理。
+        ///
+        /// 【与 <see cref="DisconnectFromActivationAsync"/> 的分工】那一支是"协议激活"进来的
+        ///   （仍然存在：外部直接唤起 <c>clashuwp://disconnect</c>，nonce 对不上就不动手），
+        ///   进来时进程已经被平台前台化过；本支是<b>后台激活</b>，进程不起窗口、不放开屏图，
+        ///   所以<b>不能</b>调 <see cref="ActivateMainWindow"/>，也不能补建外壳 ——
+        ///   用户要的是断开，不是看窗口。
+        ///
+        /// 【deferral 顺序】先 Complete 再判断要不要退出进程：
+        ///   反过来的话 <c>Application.Exit()</c> 可能抢在 Complete 之前结束进程，
+        ///   平台会把这拍当成"任务被外部终止"记账。
+        ///
+        /// 【AOT 投影】<c>IBackgroundTaskInstance.TriggerDetails</c> 声明为 <c>object</c>，
+        ///   在 Native AOT 下会退化成 <c>WinRT.IInspectable</c>（同 1.0.44 的 AppService 那条，
+        ///   CsWinRT#1860）⇒ 先 <c>as</c>、再 <c>As&lt;T&gt;()</c>，两条都留；<c>As&lt;T&gt;()</c>
+        ///   这个调用点同时是让 <c>as</c> 成立的锚点（删掉它投影会被修剪）。
+        ///
+        /// 【nonce 仍然照验】按钮参数还是 <c>clashuwp://disconnect?n=&lt;nonce&gt;</c>：
+        ///   后台激活不是"外部可触发"的入口，但解析与判据复用的是同一份
+        ///   <see cref="SubscriptionProtocol.TryParseAppAction"/>，少一条分支就少一处可能走样的地方。
+        /// </summary>
+        private static void HandleToastActionBackground(IBackgroundTaskInstance task)
+        {
+            BackgroundTaskDeferral? deferral = null;
+            try { deferral = task.GetDeferral(); }
+            catch (Exception ex)
+            {
+                RollingLog.Warn("toast",
+                    $"通知动作：取 deferral 失败（仍处理一次）err={ex.GetType().Name}: {ex.Message}");
+            }
+
+            string argument = "";
+            try
+            {
+                object? raw = task.TriggerDetails;
+                // ★ 类型在 Windows.UI.Notifications（不在 Windows.ApplicationModel.Background ——
+                //   触发器类在那儿，但"触发器明细"挂在通知域；1.0.156 编译期核实）。
+                Windows.UI.Notifications.ToastNotificationActionTriggerDetail? detail =
+                    raw as Windows.UI.Notifications.ToastNotificationActionTriggerDetail;
+                if (detail is null && raw is not null)
+                    detail = global::WinRT.CastExtensions.As<Windows.UI.Notifications.ToastNotificationActionTriggerDetail>(raw);
+                argument = detail?.Argument ?? "";
+                RollingLog.Info("toast",
+                    $"通知动作后台激活 rawType={raw?.GetType().FullName ?? "(null)"} argument={argument}");
+            }
+            catch (Exception ex)
+            {
+                RollingLog.Error("toast", "通知动作：TriggerDetails 投影失败（按无动作处理）", ex);
+                try { deferral?.Complete(); } catch { /* 进程随任务回收 */ }
+                return;
+            }
+
+            SubscriptionProtocol.AppAction? parsed = SubscriptionProtocol.TryParseAppAction(argument);
+            if (parsed is null || !parsed.Value.IsDisconnect)
+            {
+                // 不是断开动作：本任务只服务这一个按钮。不建窗口、不激活任何 UI。
+                RollingLog.Info("toast", "通知动作后台激活：不是断开动作，忽略");
+                try { deferral?.Complete(); } catch { /* 进程随任务回收 */ }
+                return;
+            }
+
+            string nonce = parsed.Value.Nonce;
+            _ = RunAsync(nonce);
+
+            async Task RunAsync(string nonce)
+            {
+                try
+                {
+                    // 插件宿主不处理这条动作：断开是"系统 VPN profile"级别的事，
+                    //   由带 UI 的那个入口做，与定时更新跳过宿主同一条理由。
+                    if (UpdateRecovery.IsPluginHost)
+                    {
+                        RollingLog.Info("toast", "通知动作：本进程是 VPN 插件宿主，跳过");
+                        return;
+                    }
+
+                    if (!await StatusToast.MatchesNonceAsync(nonce))
+                    {
+                        RollingLog.Warn("toast", "通知动作：「断开连接」nonce 不匹配，已拒绝（疑似伪造）");
+                        return;
+                    }
+
+                    var result = await VpnSession.DisconnectAsync();
+                    RollingLog.Info("toast", $"通知「断开连接」结果: {result}");
+                }
+                catch (Exception ex)
+                {
+                    RollingLog.Error("toast", "通知「断开连接」失败", ex);
+                }
+                finally
+                {
+                    try { deferral?.Complete(); }
+                    catch (Exception ex)
+                    {
+                        RollingLog.Warn("toast",
+                            $"通知动作：Complete deferral 失败 err={ex.GetType().Name}: {ex.Message}");
+                    }
+                    // ★ 只为这条动作拉起来的进程断开完就退：不退出等于留一只无窗口进程
+                    //   等平台超时回收。带窗口的那个进程这儿会直接返回（Content != null）。
+                    ExitIfHeadless("通知「断开连接」（后台激活）");
+                }
+            }
+        }
+
+        /// <summary>
+        /// ★【定时自动更新】TimeTrigger 激活的一轮：取 deferral → 跑单轮 → Complete。
+        ///
+        /// 【30 秒墙钟】UWP 后台任务有执行时限（本项目按 30 s 设计）。这里自带 25 s 取消，
+        ///   给 Complete 与收尾留余量；取消一路传到网络读写与写盘前的检查点。
+        ///   超时/取消<b>不算失败</b>：下一拍照常来（判据读文件 mtime，不读"第几拍"）。
+        ///
+        /// 【取消回调】官方要求处理器在平台取消前退出，否则整个进程会被终止 ⇒
+        ///   收到 Canceled 立刻取消 token，让单轮尽快返回、deferral 尽快 Complete。
+        ///
+        /// 【为什么这里不主动 Exit】该进程可能正是"用户刚点开应用"的那个进程，
+        ///   此刻窗口还没建起来；一刀切 Exit 会把用户这次启动杀掉。
+        ///   任务完成后若应用本来没在跑，平台自己会挂起/回收进程。
+        /// </summary>
+        private static void HandleScheduledRefresh(IBackgroundTaskInstance task)
+        {
+            BackgroundTaskDeferral? deferral = null;
+            try { deferral = task.GetDeferral(); }
+            catch (Exception ex)
+            {
+                RollingLog.Warn("sub-task",
+                    $"取 deferral 失败（仍跑一轮）err={ex.GetType().Name}: {ex.Message}");
+            }
+
+            // 25 s 而不是 30 s：留出 Complete 与日志落盘的余量。
+            var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            try
+            {
+                task.Canceled += (sender, reason) =>
+                {
+                    RollingLog.Warn("sub-task", $"定时任务被取消 reason={reason}，立即收尾");
+                    cts.Cancel();
+                };
+            }
+            catch (Exception ex)
+            {
+                RollingLog.Warn("sub-task",
+                    $"订阅 Canceled 事件失败 err={ex.GetType().Name}: {ex.Message}");
+            }
+
+            _ = RunAsync();
+
+            async Task RunAsync()
+            {
+                try
+                {
+                    if (UpdateRecovery.IsPluginHost)
+                    {
+                        // ★ 跨进程不参与：插件宿主开着就在转发包，不该在这里动配置/热重载。
+                        //   这条日志同时是"任务被派到了插件宿主"的取证。
+                        RollingLog.Info("sub-task", "本进程是 VPN 插件宿主，定时更新轮次跳过");
+                        return;
+                    }
+
+                    RollingLog.Info("sub-task",
+                        $"定时激活：开始单轮（实例 {task.InstanceId}）");
+                    await SubscriptionAutoUpdater.RunOnceAsync(cts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    RollingLog.Warn("sub-task", "定时更新本轮超时/被取消，留待下一拍");
+                }
+                catch (Exception ex)
+                {
+                    // 这一拍失败不影响注册：系统按间隔还会再来。
+                    RollingLog.Error("sub-task", "定时更新本轮异常，留待下一拍", ex);
+                }
+                finally
+                {
+                    try { deferral?.Complete(); }
+                    catch (Exception ex)
+                    {
+                        RollingLog.Warn("sub-task",
+                            $"Complete deferral 失败 err={ex.GetType().Name}: {ex.Message}");
+                    }
+                    // 不为 cts 调 Dispose：平台可能在 Complete 之后仍派发 Canceled，
+                    // Dispose 后再 Cancel 会抛 ObjectDisposedException；它随实例/进程回收。
+                }
+            }
         }
 
         /// <summary>
@@ -140,6 +361,31 @@ namespace ClashUWP
         protected override void OnBackgroundActivated(BackgroundActivatedEventArgs args)
         {
             base.OnBackgroundActivated(args);
+
+            // ★【1.0.156】进门先记一行<b>任务名</b>：这是"平台到底有没有把这一拍送来"的唯一取证。
+            //   "通知按钮点了没反应"与"送来了但没匹配上任务名"是两种完全不同的故障，
+            //   没有这一行只能靠猜（同 1.0.44 在 TriggerDetails 上吃过的亏）。
+            RollingLog.Info("sub-task",
+                $"后台激活 name={args.TaskInstance?.Task?.Name ?? "(null)"} " +
+                $"instance={args.TaskInstance?.InstanceId.ToString() ?? "(null)"}");
+
+            // ★【定时自动更新】必须<b>最先</b>分流：下面的 AppService 分支按 TriggerDetails
+            //   类型判定（AOT 下还会退化成 WinRT.IInspectable），而 TimeTrigger 激活没有
+            //   AppServiceTriggerDetails —— 落进去只会被当成"不是 AppService"丢掉。
+            if (args.TaskInstance?.Task?.Name == BackgroundRefresh.TaskName)
+            {
+                HandleScheduledRefresh(args.TaskInstance);
+                return;
+            }
+
+            // ★★【1.0.156】通知按钮的<b>后台</b>激活：同样必须最先分流，理由与上一条相同 ——
+            //   它的 TriggerDetails 是 ToastNotificationActionTriggerDetail，落进下面的
+            //   AppService 判定只会被投影失败那条吞掉（还会多打一条 Error）。
+            if (args.TaskInstance?.Task?.Name == ToastActionTask.TaskName)
+            {
+                HandleToastActionBackground(args.TaskInstance);
+                return;
+            }
 
             // 【1.0.44 修复 · AOT 下 TriggerDetails 的投影退化】
             //   1.0.43 实测（app.log 03:25:52.294 pid=13120）平台<b>确实投递了</b>本回调,
@@ -437,6 +683,23 @@ namespace ClashUWP
                 return;
             }
 
+            // ★★【通知「断开连接」只断开、不建窗口】
+            //   桌面端协议激活会把这个进程拉起来，而 Reactor 的窗口只在 OnLaunched 里建。
+            //   旧顺序是"先补建外壳，再解析协议" ⇒ 冷启动点通知按钮也先弹一只主窗口。
+            //   这里在补建之前先静默看一眼 URI：确认是断开动作就跳过整个外壳，
+            //   由下面的 HandleAppAction 只做断开（冷启动时断开完还会主动退出）。
+            //   只对 Protocol 做这一步；其它 kind 的补建行为一律不变。
+            //   ★★【1.0.156】这一支现在<b>只服务外部直接唤起</b> <c>clashuwp://disconnect</c>
+            //     （nonce 对不上就不动手）。通知上那个按钮已改成后台激活、不进这里 ——
+            //     "跳过建窗口"治不了协议激活本身带来的那次前台化（开屏图/窗口前置），
+            //     装机实测仍在闪，见 StatusToast.StatusXml 的注释。
+            bool disconnectOnly = false;
+            if (activated.Kind == ActivationKind.Protocol)
+            {
+                var early = SubscriptionProtocol.TryParseAppAction(TryReadProtocolUri(activated));
+                disconnectOnly = early != null && early.Value.IsDisconnect;
+            }
+
             // ★★★【1.0.141 · Docs/84】补建外壳**提到 kind 判断之前** —— 官方 OnActivated 样板就是这么写的
             //   （"如果 rootFrame 的 Content 为空…Navigate；Window.Current.Activate()"，
             //   见 Docs/63 §1.2b 第 3 条那句"非启动激活要自己补外壳"）。
@@ -451,7 +714,7 @@ namespace ClashUWP
             //   ★ VpnForeground 仍在前面：那一支插件侧是同步等在 Complete 上的，不能被这段抢走。
             try
             {
-                if (Windows.UI.Xaml.Window.Current?.Content == null)
+                if (!disconnectOnly && Windows.UI.Xaml.Window.Current?.Content == null)
                 {
                     // 消息原文保持 1.0.57 起那一句（装机的判据行是机器契约），只在后面补 kind
                     //   —— 这样"哪一类激活触发了补建"这一格第一次变得可读。
@@ -765,6 +1028,45 @@ namespace ClashUWP
         /// </summary>
         internal static string PendingSubscriptionUrl = "";
 
+        // ★【1.0.141 · 状态通道】轮询的自适应依据。这两个值只在 UI 进程有意义，
+        //   由生命周期事件与 MainComponent 的窗口可见性事件维护；后台任务不读它们。
+        internal static volatile bool IsSuspended;
+        internal static volatile bool IsWindowVisible = true;
+
+        private static readonly object ResumeLock = new object();
+        private static bool _resumePending;
+        private static System.Threading.Tasks.TaskCompletionSource<bool>? _resumeTcs;
+
+        /// <summary>
+        /// 取"下一次恢复"的等待。已被唤醒且尚未消费时立刻返回已完成任务 ——
+        /// 与 <see cref="SubscriptionAutoUpdater.Kick"/> 同一套合并语义。
+        /// </summary>
+        internal static System.Threading.Tasks.Task ArmResumeWait()
+        {
+            lock (ResumeLock)
+            {
+                if (_resumePending)
+                {
+                    _resumePending = false;
+                    return System.Threading.Tasks.Task.CompletedTask;
+                }
+                if (_resumeTcs == null || _resumeTcs.Task.IsCompleted)
+                    _resumeTcs = new System.Threading.Tasks.TaskCompletionSource<bool>();
+                return _resumeTcs.Task;
+            }
+        }
+
+        private static void SignalResume()
+        {
+            System.Threading.Tasks.TaskCompletionSource<bool>? tcs;
+            lock (ResumeLock)
+            {
+                _resumePending = true;
+                tcs = _resumeTcs;
+            }
+            tcs?.TrySetResult(true);
+        }
+
         /// <summary>
         /// ★【1.0.81】把主窗口带到前台：Toast 点击时调用。
         /// 如果窗口已存在且有内容就 Activate；如果窗口为空则重建 Reactor 外壳。
@@ -807,14 +1109,46 @@ namespace ClashUWP
 
         /// <summary>
         /// ★【1.0.122】通知（正文或「断开连接」按钮）点击的动作分发。
-        /// 两条都把窗口带到前台 —— 正文点击的<b>全部</b>意义就是"唤起前台 UI"，
-        /// 按钮点击还得让断开这件事在前台进程里发生（插件宿主里没有断开的发起权）。
+        /// 正文点击的<b>全部</b>意义就是"唤起前台 UI"；「断开连接」按钮相反 ——
+        /// 用户要的是断开，不是看窗口，所以这一支<b>不</b> ActivateMainWindow。
+        /// （冷启动时外壳压根没建，<see cref="HandleActivation"/> 已经跳过补建；
+        ///   断开结束后由 <see cref="DisconnectFromActivationAsync"/> 主动退出。）
         /// </summary>
         private void HandleAppAction(SubscriptionProtocol.AppAction act)
         {
             RollingLog.Info("toast", $"通知激活动作 action={act.Name} nonce={(act.Nonce.Length > 0 ? "有" : "无")}");
+            if (act.IsDisconnect)
+            {
+                _ = DisconnectFromActivationAsync(act.Nonce);
+                return;
+            }
             ActivateMainWindow();
-            if (act.IsDisconnect) _ = DisconnectFromActivationAsync(act.Nonce);
+        }
+
+        /// <summary>
+        /// ★ 静默读协议 URI：只给"补建外壳之前先判断动作"那一步用，不写日志
+        ///   （日志仍由 <see cref="HandleActivation"/> 正规那条两段式投影各记一行，保持机器契约）。
+        ///   两段式投影的理由与 1.0.44/1.0.56 相同：AOT 下 object 参数会退化成
+        ///   WinRT.IInspectable，先 <c>as</c>、再 <c>As&lt;T&gt;()</c>。
+        /// </summary>
+        private static string TryReadProtocolUri(IActivatedEventArgs activated)
+        {
+            try
+            {
+                Windows.ApplicationModel.Activation.ProtocolActivatedEventArgs? p =
+                    activated as Windows.ApplicationModel.Activation.ProtocolActivatedEventArgs;
+                if (p is null)
+                {
+                    p = global::WinRT.CastExtensions.As<
+                        Windows.ApplicationModel.Activation.ProtocolActivatedEventArgs>(activated);
+                }
+                return p?.Uri?.AbsoluteUri ?? "";
+            }
+            catch
+            {
+                // 投影失败就按"不是断开动作"处理：走原来的补建外壳路径，行为与改动前一致。
+                return "";
+            }
         }
 
         /// <summary>
@@ -825,18 +1159,50 @@ namespace ClashUWP
         ///   <c>LocalState\toast-nonce.txt</c> 并嵌进行动按钮的 arguments，
         ///   对不上就当伪造处理（<see cref="StatusToast.MatchesNonceAsync"/> 内部记 Why，
         ///   ★ 默认必须是"不放行"—— 读不到文件也判不匹配）。
+        /// ★ 冷启动（只为这条按钮拉起来的进程）断开完要主动退出：这次启动没有建过窗口，
+        ///   不退出就等于留一只无窗口进程等平台 15 秒超时。
         /// </summary>
         private static async Task DisconnectFromActivationAsync(string nonce)
         {
-            if (!await StatusToast.MatchesNonceAsync(nonce)) return;
             try
             {
+                if (!await StatusToast.MatchesNonceAsync(nonce)) return;
                 var result = await ClashUWP.Backend.VpnSession.DisconnectAsync();
                 RollingLog.Info("toast", $"通知「断开连接」结果: {result}");
             }
             catch (Exception ex)
             {
                 RollingLog.Error("toast", "通知「断开连接」失败", ex);
+            }
+            finally
+            {
+                ExitIfHeadless("通知「断开连接」");
+            }
+        }
+
+        /// <summary>
+        /// 本进程没有任何窗口内容 ⇒ 收尾后主动退出。
+        /// 调用方有两个，语义同一条：①只为一条通知动作被拉起来的无窗口进程（不退出就等于留一只
+        /// 无窗口进程等平台 15 秒超时）；②VPN 插件宿主在"为安装更新而断开"的收尾（平台只挂起、
+        /// 不终止，包还被它映射着 ⇒ 更新注册只能延后，见 Docs/91）。
+        /// ★ 先把 <see cref="_exitHeadlessWithoutCleanMark"/> 置上：<c>Exiting</c> 里那行
+        ///   <c>MarkCleanExit</c> 只代表"用户正常关掉了前台"，这两只都不代表任何一次
+        ///   正常退出，写进去会污染更新自愈的"上次是否正常退出"判据。
+        /// ★ 只能在<b>主线程</b>上调（<c>Window.Current</c> / <c>Application.Current</c> 带线程亲和），
+        ///   插件宿主那条是从平台回调线程经 <c>CoreApplication.MainView.Dispatcher</c> 调度进来的。
+        /// </summary>
+        internal static void ExitIfHeadless(string why)
+        {
+            try
+            {
+                if (Windows.UI.Xaml.Window.Current?.Content != null) return;
+                _exitHeadlessWithoutCleanMark = true;
+                RollingLog.Info("toast", $"{why}：本进程没有窗口，主动退出");
+                Windows.UI.Xaml.Application.Current?.Exit();
+            }
+            catch (Exception ex)
+            {
+                RollingLog.Warn("toast", $"{why}：主动退出失败（交给平台回收）err={ex.GetType().Name}: {ex.Message}");
             }
         }
     }

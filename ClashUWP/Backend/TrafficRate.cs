@@ -11,10 +11,12 @@ namespace ClashUWP.Backend
     ///   真正的每秒速率是 Go 侧那个 <c>blip</c>（同文件 <c>:117 handle()</c> 每秒
     ///   <c>Blip.Store(Temp.Swap(0))</c>），<b>不在这个响应里</b>，只经 <c>/traffic</c>
     ///   或 <c>/connections</c> 的 WebSocket 升级推送。
-    ///   产品里没有任何 WebSocket 代码，也不想为了一根进度条新增一条传输通道
-    ///   ⇒ 走差分：<c>(cur - prev) / (now - prevAt)</c>。
-    ///   代价说清楚：拿到的是<b>两次采样之间的平均速率</b>（本包 = 3 秒一档），
-    ///   不是每秒瞬时值。尖峰会被抹平，稳态流量读起来是对的。
+    ///   ★【1.0.141】主路径已改为 <see cref="ClashUWP.Backend.Mihomo.KernelTrafficStream"/>：
+    ///   订阅 <c>/traffic</c>，1Hz 的 <c>up</c>/<c>down</c> <b>本身就是那一秒的速率</b>
+    ///   （<see cref="FromPush"/>）。本类的差分降为<b>推送断开时的兜底</b> ——
+    ///   轮询间隔变成自适应（可见 2 秒 / 不可见 30 秒）之后，差分的分母不再固定，
+    ///   拿它当主路径会把 30 秒平均成"1 秒速率"，数字看着对、其实没有物理意义。
+    ///   代价说清楚：差分拿到的是<b>两次采样之间的平均速率</b>，不是每秒瞬时值。
     ///
     /// 【四条判据，每条都对应一种会把"绿"读反的形状】
     ///   ① <b>首个样本</b>（没有 prev）⇒ 速率"未知"，★ 不许画成 0 B/s：
@@ -90,6 +92,18 @@ namespace ClashUWP.Backend
                 return Rate.Unknown("累计值变小＝内核重启或计数器被清零");
 
             return new Rate(dUp / seconds, dDown / seconds, true, null);
+        }
+
+        /// <summary>
+        /// ★【1.0.141】内核 <c>/traffic</c> 推送的一帧 → 速率。
+        /// 推送字段是"这一秒的字节数"，<b>不需要再除间隔</b>；
+        /// 负值只可能来自解析/内核异常，按"未知"处理，不画负数。
+        /// </summary>
+        internal static Rate FromPush(long up, long down)
+        {
+            if (up < 0 || down < 0)
+                return Rate.Unknown("推送的字节数为负");
+            return new Rate(up, down, true, null);
         }
 
         /// <summary>

@@ -156,6 +156,18 @@ namespace ClashUWP.Vpn
         internal static string Source = SourceDefault;
 
         /// <summary>
+        /// ★【通知标题】当前生效订阅的显示名（单 profile 模式专用）。
+        ///
+        /// 【为什么插件侧要自己解析】单 profile 模式下连的是<b>基础</b> profile，
+        ///   它的 <c>CustomConfiguration</c> 里没有 <c>subId</c>/<c>subDisplayName</c>
+        ///   ⇒ <see cref="VpnPluginConfig"/> 两格都是空串，通知标题只能落到兜底文案。
+        ///   而生效订阅与它的显示名本来就写在同一个 <c>settings.txt</c> 里
+        ///   （<c>subActive=</c> + <c>subName:{id}=</c>），<see cref="Load"/> 已经在读了。
+        /// 空串 = 没有启用任何订阅（本地配置），由调用方决定回退文案。
+        /// </summary>
+        internal static string ActiveSubscriptionName = "";
+
+        /// <summary>
         /// 进隧道的路由形态。<c>wide</c> = profile 里的 <c>0.0.0.0/0</c>；
         /// <c>narrow</c>（默认）= 只下发 fake-ip 池 + 隧道内 DNS 的 /32。
         ///
@@ -828,7 +840,7 @@ namespace ClashUWP.Vpn
         //
         // 【键名为什么不在这里】键名只有<b>一个读者</b>时才是一处定义；这里除 <c>ipv6</c>
         //   （界面写 + 两边读）外都是手改文件，没有第二个持有者可分叉。唯一有成对读写的是
-        //   <c>subAutoHours</c>，它的键名住在 <c>SubscriptionManager.AutoHoursKey</c>，
+        //   <c>subAutoHours</c>，它的键名住在 <c>SubscriptionManager.AutoMinutesKey</c>，
         //   前台读侧已改为引用它（Docs/72 §二.3）。
         // ════════════════════════════════════════════════════════════════════
 
@@ -1054,6 +1066,7 @@ namespace ClashUWP.Vpn
             ProfileTriggerApps = DefaultProfileTriggerApps;
             ProfileMirrorRoutes = DefaultProfileMirrorRoutes;
             Source = SourceDefault;
+            ActiveSubscriptionName = "";
         }
 
 
@@ -1126,6 +1139,20 @@ namespace ClashUWP.Vpn
                 ProfileMirrorRoutes = SettingsParse.Bool(map, "profileMirrorRoutes",
                     ProfileMirrorRoutes, SettingsLogChannel);
                 Source = SettingsParse.FileName;
+
+                // ★【通知标题】单 profile 模式：基础 profile 不带 subId，通知标题靠这里回填。
+                //   口径与前台一致：subActive 是生效 id，subName:{id} 是它在列表里的显示名。
+                //   名字缺失（旧版没写过 / 激活时没抓到）时退回 id，而不是假装"默认配置"。
+                string active = map.TryGetValue(ClashUWP.Backend.SubscriptionManager.ActiveKey, out string? activeId)
+                    ? activeId.Trim() : "";
+                if (active.Length > 0)
+                {
+                    ActiveSubscriptionName =
+                        map.TryGetValue(ClashUWP.Backend.SubscriptionManager.NameKey + ":" + active,
+                                        out string? activeName) && activeName.Trim().Length > 0
+                            ? activeName.Trim()
+                            : active;
+                }
             }
             catch
             {

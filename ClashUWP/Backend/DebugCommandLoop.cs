@@ -63,6 +63,13 @@ namespace ClashUWP.Backend
 
             switch (cmd)
             {
+                case "snapshot":
+                    // ★【1.0.141 · 状态通道】取<b>当前快照</b>：与界面同一份结构化数据
+                    //   （phase / quality / kernelReachable / subscription / failure / revision）。
+                    //   ★ 刻意不做订阅推送、不做高频总线：这是一个"问一次答一次"的动词，
+                    //   返回的是<b>同一份</b>快照，不另起一套状态副本。
+                    //   老的 status/connected 等动词一个不动（CLI 兼容）。
+                    return await StatusChannelRuntime.SnapshotJsonAsync();
                 case "status":
                     // ★ status：读内核运行态三要素（mode / log-level / interface-name）。
                     //   纯 REST，不碰隧道。G8 的最小可用通道。

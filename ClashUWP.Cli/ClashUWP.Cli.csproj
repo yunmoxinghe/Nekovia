@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <!--
     ClashUWP.Cli —— AppService 遥控端(桌面 full-trust 进程)。
@@ -6,7 +6,7 @@
     ★ 为什么客户端可以是普通控制台:
       AppService 的身份约束在<b>服务端</b>(必须打包并声明 uap:AppService)。
       客户端只要是 full-trust 桌面进程就能 OpenAsync —— 这正是 desktop bridge
-      场景的设计;net10.0-windows TFM 自带 Windows SDK 投影,
+      场景的设计;net11.0-windows TFM 自带 Windows SDK 投影,
       AppServiceConnection / PackageManager 直接用,不需要引 CsWinRT。
 
     ★ 为什么仍打成 MSIX(winapp package):
@@ -34,7 +34,7 @@
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetFramework>net11.0-windows10.0.26100.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <AssemblyName>clashuwp-cli</AssemblyName>
     <RootNamespace>ClashUWP.Cli</RootNamespace>
@@ -69,7 +69,7 @@
         注:AOT 编译<b>通过</b>并不代表投影可用,这类泛型接口(IDictionary<string,object>)
         与 IAsyncOperation<T>.AsTask() 的投影是<b>运行时</b>才炸,所以自检命令要留着,
         别把它当一次性验证删掉。这里不需要像主工程那样引 CsWinRT 包 + 开 AllowUnsafeBlocks:
-        本工程只用非泛型的 ValueSet/AppServiceConnection,net10.0-windows 自带的 SDK 投影够用。
+        本工程只用非泛型的 ValueSet/AppServiceConnection,net11.0-windows 自带的 SDK 投影够用。
 
       StripSymbols / DebugType=none:发布产物里不留 18 MB 的 pdb —— folder mode 打包
         是把布局目录整个塞进包,留着就等于把符号表打进可分发的 msix。

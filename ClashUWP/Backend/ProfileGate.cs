@@ -68,9 +68,21 @@ namespace ClashUWP.Backend
             finally { FlowGate.Release(); }
         }
 
+        /// <summary>
+        /// 「断开并完全退出」的后端闸：优雅断开（不删条目）→ 复查无会话 → 核实插件宿主已退出。
+        /// 只有三段都成立才回 Ok，前台据此决定是否退出 UI。占变更闸，与连接/切换互斥。
+        /// </summary>
+        internal static async Task<(bool Ok, string Report)> ReleaseForUpdateAsync()
+        {
+            if (!await AcquireAsync("release-for-update"))
+                return (false, "ProfileGate 正忙（另一项变更还在跑），请稍后再点一次；界面没有退出。");
+            try { return await QuitForUpdate.PrepareAsync(); }
+            finally { FlowGate.Release(); }
+        }
+
         /// <summary>三段式切订阅：先断开 → 后修改 → 再重连。</summary>
         internal static async Task<(bool Ok, string Message, bool Redialed)> SwitchAsync(
-            string targetSubId, Func<Task<(bool ok, string detail)>> modifyStep)
+            string targetSubId, Func<VpnProfileSetup.SwitchSeat, Task<(bool ok, string detail)>> modifyStep)
         {
             // ★ Switch 内部自己管 SwitchInProgress 标记与三段顺序，
             //   不再额外占 FlowGate（否则与内部 ConnectAsync 死锁）。
@@ -134,12 +146,21 @@ namespace ClashUWP.Backend
             finally { FlowGate.Release(); }
         }
 
-        /// <summary>刷新当前生效订阅（重新拉取正文）。</summary>
-        internal static async Task<SubscriptionManager.Result> UpdateActiveSubscriptionAsync()
+        /// <summary>
+        /// 刷新当前生效订阅（重新拉取正文）。
+        /// <paramref name="skipIfBusy"/> = 定时后台任务用：闸被占时<b>立刻</b>返回"忙"，
+        ///   不排队等 —— 后台任务只有 30 秒执行窗口，等闸会整轮白跑（同进程的前台环
+        ///   5 分钟内还会再来，让位比排队划算）。
+        /// </summary>
+        internal static async Task<SubscriptionManager.Result> UpdateActiveSubscriptionAsync(
+            bool skipIfBusy = false, CancellationToken ct = default)
         {
-            if (!await AcquireAsync("update-active"))
+            bool acquired = skipIfBusy
+                ? await FlowGate.WaitAsync(TimeSpan.Zero, ct)
+                : await AcquireAsync("update-active");
+            if (!acquired)
                 return new SubscriptionManager.Result(false, "ProfileGate=忙（update-active 本轮跳过）");
-            try { return await SubscriptionManager.UpdateActiveAsync(); }
+            try { return await SubscriptionManager.UpdateActiveAsync(ct); }
             finally { FlowGate.Release(); }
         }
 
@@ -153,16 +174,24 @@ namespace ClashUWP.Backend
         }
 
         /// <summary>
-        /// ★【1.0.119】设置订阅自动更新的间隔（小时，0=关）。
+        /// ★【1.0.119】设置订阅自动更新的间隔（★【1.0.156】单位<b>分钟</b>，0=关）。
         /// 占闸：它改的是执行环每一拍都要读的现值，和"正在拉订阅"并发会让
         /// 那一拍用旧档位判、新档位记，界面上的"下次"就对不上。
         /// </summary>
-        internal static async Task SetSubscriptionAutoHoursAsync(int hours)
+        internal static async Task SetSubscriptionAutoMinutesAsync(int minutes)
         {
             if (!await AcquireAsync("sub-auto-hours"))
                 throw new InvalidOperationException("ProfileGate=忙（改档位本轮放弃）");
-            try { await SubscriptionManager.SetAutoUpdateHoursAsync(hours); }
+            try { await SubscriptionManager.SetAutoUpdateMinutesAsync(minutes); }
             finally { FlowGate.Release(); }
+
+            // ★ 改完档位立刻叫醒环：否则用户设完档位就关窗/挂起，环还按旧节拍睡，
+            //   界面上的"下次"与真正动手的时刻对不上（用户也看不到这次判据的结论）。
+            SubscriptionAutoUpdater.Kick("改档位");
+
+            // ★ 档位也是定时任务（TimeTrigger）的间隔：改完必须重注册，
+            //   否则应用关了以后仍按旧间隔跑（注册失败只记日志，前台环不受影响）。
+            BackgroundRefresh.OnIntervalChanged();
         }
 
         /// <summary>
@@ -172,7 +201,7 @@ namespace ClashUWP.Backend
         /// 【为什么占闸】它当场改的是<b>热重载那一条路当轮就要读</b>的现值
         ///   （<c>SubscriptionReload</c> 直接读 <c>LocalSettings.Ipv6</c> 来决定往内核配置里
         ///   写不写顶层 <c>ipv6</c>），和"正在改写并下发配置"并发会得到半新半旧的形状；
-        ///   理由与 <see cref="SetSubscriptionAutoHoursAsync"/> 同一条。
+        ///   理由与 <see cref="SetSubscriptionAutoMinutesAsync"/> 同一条。
         /// 【为什么不顺带重连】改档要断开再连才换隧道地址与路由（见那个方法的生效边界），
         ///   而"替用户拆掉一条在跑的隧道"不是设置项的权限 —— 界面上写清楚，动作交回用户。
         /// </summary>

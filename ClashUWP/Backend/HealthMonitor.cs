@@ -377,10 +377,14 @@ namespace ClashUWP.Backend
                     goneRounds = 0;
                 }
 
+                // ★【1.0.156 · P5】cn1 通了就是结论（<c>roundOk = cn1=="OK" || cn2=="OK"</c>），
+                //   后三条以前还要各等 6 秒串行跑完 —— 纯粹耗时，没有任何判据消费它们。
+                //   跳过时填「跳过」占位，日志行形状与判据语义（cn1/cn2 任一 OK）一字不变。
                 string cn1 = await TcpProbeAsync("223.5.5.5", 6000).ConfigureAwait(false);
-                string cn2 = await TcpProbeAsync("119.29.29.29", 6000).ConfigureAwait(false);
-                string dns = await TcpProbeAsync("www.baidu.com", 6000).ConfigureAwait(false);
-                string overseas = await TcpProbeAsync("8.8.8.8", 6000).ConfigureAwait(false); // 仅参考
+                bool cnOk = cn1 == "OK";
+                string cn2 = cnOk ? "跳过" : await TcpProbeAsync("119.29.29.29", 6000).ConfigureAwait(false);
+                string dns = cnOk ? "跳过" : await TcpProbeAsync("www.baidu.com", 6000).ConfigureAwait(false);
+                string overseas = cnOk ? "跳过" : await TcpProbeAsync("8.8.8.8", 6000).ConfigureAwait(false); // 仅参考
 
                 // ★ 重拨检测（占网保险丝，取代原来的 240 s 计时器）：
                 //   武装之后出现的 connect-begin 减掉我们自己那一次（认领模式没拨过，

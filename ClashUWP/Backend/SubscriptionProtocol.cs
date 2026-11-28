@@ -118,6 +118,14 @@ namespace ClashUWP.Backend
         ///   activation</i>" —— 它按 <b>URI 归属</b>路由，而 <c>clashuwp</c> 只注册在
         ///   带 UI 的 <c>&lt;Application Id="App"&gt;</c> 上，所以这条路一定回到前台。
         ///
+        ///   ★★【1.0.156 订正路由】上面解释的是<b>正文那行</b>为何仍用 <c>protocol</c>
+        ///   （点正文就该唤起界面）。<b>按钮「断开连接」不再走这条</b>：协议激活 = 前台激活，
+        ///   平台会先放一次开屏图/把窗口提到最前，代码里"是断开就不建外壳"治不了那一下
+        ///   （1.0.155 装机实测仍闪窗）。按钮已改成 <c>activationType='background'</c>，
+        ///   由进程内任务 <c>ClashUWP.ToastAction</c> 在 <c>App.OnBackgroundActivated</c>
+        ///   里处理，不产生任何窗体。协议里的 <c>disconnect</c> 解析保留：外部直接唤起
+        ///   <c>clashuwp://disconnect</c> 时仍按 nonce 校验，对不上不动手。
+        ///
         /// 【★ 为什么 disconnect 要带 nonce】协议是<b>外部可触发</b>的（本文件顶部那条
         ///   安全边界）：任何网页一个链接就能把本进程唤起。"打开主窗口"被白嫖只是弹个窗，
         ///   但"断开 VPN"是动网络状态，按既有纪律<b>不许</b>由外部输入直接触发。

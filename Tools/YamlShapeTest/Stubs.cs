@@ -13,6 +13,10 @@ namespace Windows.Storage
     public sealed class BasicProperties
     {
         public ulong Size => 0;
+        // ★【1.0.156】ConfigNodeView 的缓存 key 要 config/selection 的 (mtime, size)：
+        //   桩给一个恒定的 2000-01-01 之外的固定值没有意义，夹具从不真正调用 Stub 的
+        //   StampAsync（见下），这里只要类型对得上、编译得过。
+        public DateTimeOffset DateModified => new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
     }
 
     public sealed class StorageFile
@@ -104,7 +108,28 @@ namespace ClashUWP.Backend
         internal static Task<string> ReadTextAsync(Windows.Storage.StorageFile file) =>
             Task.FromException<string>(new NotSupportedException("YamlShapeTest 编译桩：本测试不该走 IO"));
 
+        // ★【1.0.156】ConfigNodeView / SelectionStore 的缓存 key 要这个类型（产品那份在
+        //   LocalState.cs，带 WinRT，link 不进来）。桩照样抛：夹具测的是 Parse 与缓存
+        //   判据，不测真正的文件戳读取。
+        internal static Task<(long Ticks, ulong Size)> StampAsync(Windows.Storage.StorageFile file) =>
+            Task.FromException<(long, ulong)>(new NotSupportedException("YamlShapeTest 编译桩：本测试不该走 IO"));
+
         internal static Task<string> ReadIfExistsByPathAsync(string path) =>
             Task.FromResult("");
+    }
+
+    /// <summary>
+    /// ★【1.0.141】<c>LocalSettings.cs</c> 引用了 <c>SubscriptionManager</c> 的三个键名常量
+    /// （通知标题回填与自动更新档位）。产品那份带 WinRT（<c>VpnProfileSetup</c>），link 不进来，
+    /// 所以夹具只镜像这三个<b>字符串常量</b>。这不是第二个真相源：
+    /// 值必须与 <c>ClashUWP\Backend\SubscriptionManager.cs</c> 里的 <c>const</c> 逐字一致；
+    /// 一旦那边改名，这里编译不出错但测试语义会漂 —— 所以那边注释也指回这里。
+    /// </summary>
+    internal static class SubscriptionManager
+    {
+        internal const string ActiveKey = "subActive";
+        internal const string NameKey = "subName";
+        internal const string AutoMinutesKey = "subAutoMinutes";
+        internal const string LegacyAutoHoursKey = "subAutoHours";
     }
 }

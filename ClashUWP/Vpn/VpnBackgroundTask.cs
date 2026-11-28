@@ -4,6 +4,8 @@ using Windows.ApplicationModel.Background;
 using Windows.ApplicationModel.Core;
 using Windows.Networking.Vpn;
 
+using ClashUWP.Backend;
+
 namespace ClashUWP.Vpn
 {
     /// <summary>
@@ -71,23 +73,99 @@ namespace ClashUWP.Vpn
 
         /// <summary>
         /// 会话真正结束（平台回调 <c>Disconnect</c>）时由插件调用：把这期间攥着的 deferral 全部放掉。
-        /// 幂等；没有攥着的就什么都不做。
+        /// 没有攥着的就不 Complete 任何东西（幂等）；但<b>始终</b>走一次"为更新退出"的检查 ——
+        /// 一个已经完成过的 deferral 不代表本进程该留着：断开走到这里时进程还活着，能不能消失
+        /// 只有它自己决定得了（见 <see cref="ExitHostIfQuitRequested"/>）。
         /// </summary>
         internal static void ReleaseDeferrals(string why)
         {
             BackgroundTaskDeferral[] pending;
             lock (DeferralGate)
             {
-                if (HeldDeferrals.Count == 0) return;
                 pending = HeldDeferrals.ToArray();
                 HeldDeferrals.Clear();
             }
 
-            RollingLog.Info("bgtask", $"会话结束，释放 {pending.Length} 个后台任务 deferral（{why}）");
-            foreach (BackgroundTaskDeferral d in pending)
+            if (pending.Length > 0)
             {
-                try { d.Complete(); }
-                catch { /* 重复 Complete 无害 */ }
+                RollingLog.Info("bgtask", $"会话结束，释放 {pending.Length} 个后台任务 deferral（{why}）");
+                foreach (BackgroundTaskDeferral d in pending)
+                {
+                    try { d.Complete(); }
+                    catch { /* 重复 Complete 无害 */ }
+                }
+            }
+
+            // ★ 全部 Complete 之后才考虑退进程：顺序反过来，平台会把这一拍记成"任务被外部终止"
+            //   （同 App.cs 里通知动作那条顺序教训）。
+            ExitHostIfQuitRequested(why);
+        }
+
+        /// <summary>
+        /// 【「断开并完全退出」的最后一拍】宿主进程自己退出。
+        ///
+        /// 【为什么只有这里能让 ③ 段变绿】会话结束后平台把宿主<b>挂起</b>而不是终止，而
+        ///   <c>QuitForUpdate</c> ③ 段等的是 pid 消失 —— 挂起的进程 <c>OpenProcess</c> 照样成功。
+        ///   官方对"关掉之后会不会被收走"没有任何时限承诺（「可能挂起数小时到数天」、
+        ///   「应用不会收到被终止的通知」），所以"等"是等不来的，只有<b>自己退</b>这一条路。
+        ///   逐字原文与判据链：<c>Docs/91</c>。
+        ///
+        /// 【为什么闸在 <c>IsPluginHost</c>】本方法跑在插件回调里，但同一份代码在<b>单入口形态</b>
+        ///   下就是在 UI 进程里跑 —— 在那里 Exit 会把用户的前台杀在 ②③ 还没判完的半路上。
+        ///   <c>QuitRequestRecord</c> 的"请求者不是自己"是第二道闸（与清单形状无关），两道都要在。
+        ///
+        /// 【为什么要经主线程调度】<c>Disconnect</c> 是平台回调线程，官方明确
+        ///   「Don't call this method from within an activation event handler」，且 XAML 的
+        ///   <c>Window</c>/<c>Application.Current</c> 带线程亲和 —— 取不到调度器就如实留一行，
+        ///   退回"交给平台回收"这个已知行为，绝不在回调线程上硬调 Exit。
+        /// </summary>
+        private static void ExitHostIfQuitRequested(string why)
+        {
+            try
+            {
+                if (!UpdateRecovery.IsPluginHost) return;
+
+                QuitRequestVerdict verdict = UpdateRecovery.TakeQuitRequest();
+                switch (verdict)
+                {
+                    case QuitRequestVerdict.Requested:
+                        break;
+                    case QuitRequestVerdict.Expired:
+                        RollingLog.Warn("bgtask", $"退出请求已过期（TTL {QuitRequestRecord.TtlSeconds}s），不主动退出（{why}）");
+                        return;
+                    case QuitRequestVerdict.Self:
+                        RollingLog.Warn("bgtask", $"退出请求的写入者就是本进程（插件与 UI 同进程），不主动退出（{why}）");
+                        return;
+                    default:
+                        // 没有请求 = 这是一次普通断开。普通断开的行为必须与改动前逐字一致：
+                        // 会话交给平台挂起，不碰 828 那条已被实测钉死的时序（Docs/87 §六）。
+                        return;
+                }
+
+                RollingLog.Warn("bgtask",
+                    $"收到「为安装更新退出」请求：宿主主动退出 pid={Environment.ProcessId}（{why}）");
+                // 日志是排队异步写的（64 行 / 200ms 一批），进程一没就整批丢掉 —— 而这行恰恰是
+                // 复盘"宿主到底有没有自己退过"的唯一证据。 RollingLog 的"平台同步回调里禁 Flush"
+                // 讲的是还在转数据的通道；到这里 channel 早已 Stop()、deferral 早已 Complete，
+                // 这条隧道不再有下一个包，所以这一次有界等待换来的是能查到的事实。
+                RollingLog.Flush(500);
+
+                Windows.UI.Core.CoreDispatcher? dispatcher =
+                    CoreApplication.MainView?.Dispatcher;
+                if (dispatcher == null)
+                {
+                    RollingLog.Warn("bgtask", "取不到主线程调度器，宿主不主动退出（交给平台回收）");
+                    return;
+                }
+
+                _ = dispatcher.RunAsync(Windows.UI.Core.CoreDispatcherPriority.Normal,
+                    () => ClashUWP.App.ExitIfHeadless("为安装更新退出插件宿主"));
+            }
+            catch (Exception ex)
+            {
+                // 这一步失败不影响"会话已收尾"这个事实：宿主退不掉，就退回改动前的行为（挂起）。
+                RollingLog.Warn("bgtask",
+                    $"宿主主动退出失败（交给平台回收）err={ex.GetType().Name}: {ex.Message}");
             }
         }
 
@@ -140,8 +218,15 @@ namespace ClashUWP.Vpn
             //   真正的收尾仍然是 <c>IVpnPlugIn.Disconnect</c>（平台给的那一个）。
             taskInstance.Canceled += (s, e) =>
             {
-                RollingLog.Warn("bgtask", "后台任务被平台取消（Canceled）——宿主进程可能被回收");
-                RollingLog.Sessions(ClashVpnPlugin.ConnectCalls, "evt=bgtask-canceled");
+                // ★【更新自愈】reason 是区分"这次是不是因为应用被更新"的唯一信号：
+                //   BackgroundTaskCancellationReason.ServicingUpdate = 3。
+                //   注意：拿到它也只有毫秒级（实测 29ms 后即 Suspending），所以这里只留证据。
+                bool live = ClashVpnPlugin.SessionLive;
+                RollingLog.Warn("bgtask",
+                    $"后台任务被平台取消（Canceled） reason={e} sessionLive={live} ——宿主进程可能被回收");
+                RollingLog.Sessions(ClashVpnPlugin.ConnectCalls,
+                    $"evt=bgtask-canceled reason={e} live={(live ? 1 : 0)}");
+                UpdateRecovery.MarkCanceled(e, live);
                 CompleteDeferral(deferral);
             };
 

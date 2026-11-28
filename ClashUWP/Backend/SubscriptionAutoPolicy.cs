@@ -52,23 +52,41 @@ namespace ClashUWP.Backend
         /// 的判据、<c>AppSettings.SubAutoHours</c> 的字段初值与无文件回落各写一遍。
         /// 这正是 1.0.132 在 <c>ipv6</c> 上刚治过的那一类（Docs/71）—— 默认值写在调用点上，
         /// 改一处不会让另一处报警。
+        /// ★【1.0.156】单位改为<b>分钟</b>（白名单加了 15 分钟档）；<c>0</c> 仍然是关闭，
+        ///   所以这条"唯一数值定义"没动。
         /// </summary>
         internal const int Off = 0;
 
-        /// <summary>可选间隔（小时）。<see cref="Off"/> = 关闭，永远排第一。</summary>
-        internal static readonly int[] IntervalHours = { Off, 6, 12, 24, 72 };
+        /// <summary>
+        /// 可选间隔（分钟）。<see cref="Off"/> = 关闭，永远排第一。
+        /// ★【1.0.156】新加 15 分钟档：<c>TimeTrigger</c> 的官方下限正好是 15 分钟，
+        ///   所以这一档必须精确落在 15，不能被任何 <c>max(15, …)</c>/取整改掉。
+        /// </summary>
+        internal static readonly int[] IntervalMinutes = { Off, 15, 6 * 60, 12 * 60, 24 * 60, 72 * 60 };
+
+        /// <summary>
+        /// ★【1.0.156】<b>旧键</b> <c>subAutoHours</c> 的白名单（小时）。只为兼容读入已装机的
+        ///   <c>settings.txt</c>：旧值读出来必须还是同一个档位，不许变成 15 分钟或别的档。
+        ///   新写入一律用 <c>subAutoMinutes</c>，这个数组不再参与新值校验。
+        /// </summary>
+        internal static readonly int[] LegacyIntervalHours = { Off, 6, 12, 24, 72 };
 
         /// <summary>检查节拍：判据每这么久问一次"到点了吗"（真正动手仍由到点决定）。</summary>
         internal static readonly TimeSpan CheckEvery = TimeSpan.FromMinutes(5);
 
-        /// <summary>连续失败后的退避基数与上限（小时）。</summary>
-        internal static readonly int FailBackoffBaseHours = 6;
-        internal static readonly int FailBackoffMaxHours = 48;
+        /// <summary>
+        /// 连续失败后的退避基数与上限（分钟）。
+        /// ★【1.0.156】基数取 <c>min(360, 档位间隔)</c>：6/12/24/72 小时档算出来仍是 360 分钟
+        ///   （与旧行为逐字相同），15 分钟档则是 15→30→60… 而不是"一次失败就退到 6 小时后"。
+        /// </summary>
+        internal static readonly int FailBackoffBaseMinutes = 6 * 60;
+        internal static readonly int FailBackoffMaxMinutes = 48 * 60;
 
         /// <summary>
-        /// 把任意字符串归一成白名单里的小时数；认不出来 = <see cref="Off"/>（关）。
+        /// 把<b>旧键</b> <c>subAutoHours</c> 的任意字符串归一成白名单里的小时数；认不出来 = <see cref="Off"/>（关）。
         /// ★【1.0.133】<c>warnChannel</c> 非空时，"写了但被改掉"记一行 —— 出声边界同
         ///   <see cref="ClashUWP.Vpn.SettingsParse"/>：缺键/空值静默取默认，认不出才出声。
+        /// ★【1.0.156】只用于兼容读入旧值；新写入走 <see cref="NormalizeMinutes"/>。
         /// </summary>
         internal static int NormalizeHours(string? raw, string? warnChannel)
         {
@@ -81,40 +99,103 @@ namespace ClashUWP.Backend
                     ClashUWP.Vpn.RollingLog.Warn(warnChannel, $"subAutoHours 不是整数，回落「关」：「{raw}」");
                 return Off;
             }
-            foreach (int v in IntervalHours)
+            foreach (int v in LegacyIntervalHours)
                 if (v == h) return h;
             // 越界/不在档位上（比如手滑写了 1 或 1000）→ 关。
             // ★ 不"就近取一档"：用户写下一个没打算要的数，最坏结果是不跑，
             //   而不是被自动任务替他选了 6 小时。
             if (warnChannel != null && written)
                 ClashUWP.Vpn.RollingLog.Warn(warnChannel,
-                    $"subAutoHours 不在白名单（{string.Join("/", IntervalHours)}）上，回落「关」：「{raw}」");
+                    $"subAutoHours 不在白名单（{string.Join("/", LegacyIntervalHours)}）上，回落「关」：「{raw}」");
             return Off;
         }
 
-        internal static string Label(int hours) =>
-            hours == Off ? "关闭" : $"每 {hours} 小时";
+        /// <summary>
+        /// ★【1.0.156】新键 <c>subAutoMinutes</c> 的归一：白名单见 <see cref="IntervalMinutes"/>。
+        /// 回落口径与 <see cref="NormalizeHours"/> 逐条相同（认不出一律「关」并出声，不就近取档）。
+        /// </summary>
+        internal static int NormalizeMinutes(string? raw, string? warnChannel)
+        {
+            bool written = !string.IsNullOrWhiteSpace(raw);
+            if (!int.TryParse((raw ?? "").Trim(), out int m))
+            {
+                if (warnChannel != null && written)
+                    ClashUWP.Vpn.RollingLog.Warn(warnChannel, $"subAutoMinutes 不是整数，回落「关」：「{raw}」");
+                return Off;
+            }
+            foreach (int v in IntervalMinutes)
+                if (v == m) return m;
+            if (warnChannel != null && written)
+                ClashUWP.Vpn.RollingLog.Warn(warnChannel,
+                    $"subAutoMinutes 不在白名单（{string.Join("/", IntervalMinutes)}）上，回落「关」：「{raw}」");
+            return Off;
+        }
+
+        /// <summary>旧键值（小时）折算成分钟：<c>6</c> → 360。认不出的旧值仍按「关」。</summary>
+        internal static int LegacyHoursToMinutes(string? raw, string? warnChannel) =>
+            NormalizeHours(raw, warnChannel) * 60;
+
+        /// <summary>
+        /// ★【1.0.156】"文件里两个键该听谁的"—— 按<b>最后写入</b>判定（<c>settings.txt</c> 是追加语义）。
+        ///
+        /// 规则与依据：
+        ///   · 只有新键       → 用新键（分钟）。
+        ///   · 只有旧键       → 折算旧键（已装机的 <c>subAutoHours=6</c> 读出来还是 6 小时）。
+        ///   · 两个都有       → <b>行号大者胜</b>。
+        /// 【为什么不是"新键永远优先"】这个文件是本项目手工调试的入口，
+        ///   文档里仍写着"追加一行 <c>subAutoHours=0</c> 关掉自动更新"。若新键永远优先，
+        ///   那一行会<i>静默失效</i> —— 正是本仓最反对的形状。按行号判，手工追加仍然有效。
+        /// </summary>
+        internal static int ResolveStored(int minutesLine, string? minutesRaw,
+                                          int hoursLine, string? hoursRaw,
+                                          string? warnChannel)
+        {
+            if (minutesLine > 0 && (hoursLine == 0 || minutesLine > hoursLine))
+                return NormalizeMinutes(minutesRaw, warnChannel);
+            if (hoursLine > 0)
+            {
+                int minutes = LegacyHoursToMinutes(hoursRaw, warnChannel);
+                if (warnChannel != null)
+                    ClashUWP.Vpn.RollingLog.Info(warnChannel,
+                        $"旧键折算：subAutoHours={hoursRaw} → subAutoMinutes={minutes}" +
+                        "（之后以 subAutoMinutes 为准；要手工改档位请写这个键）");
+                return minutes;
+            }
+            // 两个键都没有：没人表过态 = 关（静默，同 SettingsParse 的出声边界）。
+            return Off;
+        }
+
+        /// <summary>界面上档位按钮的短标签（<c>15m</c> / <c>6h</c>）；关闭另写。</summary>
+        internal static string ShortLabel(int minutes) =>
+            minutes == Off ? "关闭" : minutes < 60 ? $"{minutes}m" : $"{minutes / 60}h";
+
+        internal static string Label(int minutes) =>
+            minutes == Off ? "关闭"
+            : minutes < 60 ? $"每 {minutes} 分钟"
+            : $"每 {minutes / 60} 小时";
 
         /// <summary>
         /// 下一次到点的时间（含失败退避）。★ 前置条件是 <see cref="IsOn"/> 为真 ——
         ///   关闭档没有"下一次"，那种形状由 <see cref="NextDueAt"/> 表达。
-        /// <c>failStreak</c> 把下次推后 <c>min(6×2^(n-1), 48)</c> 小时（n≥1 时生效）。
+        ///   <c>failStreak</c> 把下次推后 <c>min(base, 档位)×2^(n-1)</c>，48 小时封顶。
+        ///   ★【1.0.156】<c>base = min(360, intervalMinutes)</c>：小时档仍从 360 起（旧行为不变），
+        ///     15 分钟档从 15 起。
         /// </summary>
-        internal static DateTime DueAt(DateTime fetchedAt, int intervalHours, int failStreak)
+        internal static DateTime DueAt(DateTime fetchedAt, int intervalMinutes, int failStreak)
         {
-            DateTime due = fetchedAt.AddHours(intervalHours);
+            DateTime due = fetchedAt.AddMinutes(intervalMinutes);
             if (failStreak <= 0) return due;
-            long shift = FailBackoffBaseHours;
-            for (int i = 1; i < failStreak && shift < FailBackoffMaxHours; i++) shift *= 2;
-            if (shift > FailBackoffMaxHours) shift = FailBackoffMaxHours;
-            return due.AddHours(shift);
+            long shift = Math.Min(FailBackoffBaseMinutes, Math.Max(intervalMinutes, 1));
+            for (int i = 1; i < failStreak && shift < FailBackoffMaxMinutes; i++) shift *= 2;
+            if (shift > FailBackoffMaxMinutes) shift = FailBackoffMaxMinutes;
+            return due.AddMinutes(shift);
         }
 
         /// <summary>同 <see cref="DueAt"/>，但把"关闭 = 永不到点"画成 null —— 界面那行小字要的就是这个形状。</summary>
-        internal static DateTime? NextDueAt(DateTime fetchedAt, int intervalHours, int failStreak) =>
-            IsOn(intervalHours) ? DueAt(fetchedAt, intervalHours, failStreak) : (DateTime?)null;
+        internal static DateTime? NextDueAt(DateTime fetchedAt, int intervalMinutes, int failStreak) =>
+            IsOn(intervalMinutes) ? DueAt(fetchedAt, intervalMinutes, failStreak) : (DateTime?)null;
 
-        internal static bool IsOn(int intervalHours) => intervalHours > Off;
+        internal static bool IsOn(int intervalMinutes) => intervalMinutes > Off;
 
         /// <summary>一次判据的结论：<see cref="Run"/> 带理由，<see cref="Skip"/> 带原因。</summary>
         internal readonly record struct Decision(bool ShouldRun, string Why)
@@ -134,12 +215,12 @@ namespace ClashUWP.Backend
         ///   与 Verge 同口径（理由与代码证据见类注释那一整段）。判据只剩"对象在不在、
         ///   有没有另一支正在写 config.yaml、到没到点"这三件事。
         /// </summary>
-        internal static Decision Decide(int intervalHours, DateTime now,
+        internal static Decision Decide(int intervalMinutes, DateTime now,
                                         DateTime? fetchedAt,
                                         bool switchInProgress, bool hasActiveSubscription,
                                         int failStreak = 0)
         {
-            if (!IsOn(intervalHours))
+            if (!IsOn(intervalMinutes))
                 return Decision.Skip("自动更新=关闭");
             if (!hasActiveSubscription)
                 return Decision.Skip("没有生效订阅，自动更新没有对象");
@@ -149,13 +230,13 @@ namespace ClashUWP.Backend
                 return Decision.Skip("读不到上次拉取时间（订阅文件不在？），不猜");
 
             // 到这里档位必为"开"（第一行已拦），所以到点时间不需要再判一次形状。
-            DateTime due = DueAt(fetchedAt.Value, intervalHours, failStreak);
+            DateTime due = DueAt(fetchedAt.Value, intervalMinutes, failStreak);
             if (now < due)
                 return Decision.Skip(failStreak > 0
                     ? $"退避中，下次 {due:MM-dd HH:mm}（已连续失败 {failStreak} 次）"
                     : $"还没到点（下次 {due:MM-dd HH:mm}）");
             return new Decision(true,
-                $"已过 {Label(intervalHours)} 的间隔（上次 {fetchedAt.Value:MM-dd HH:mm}）");
+                $"已过 {Label(intervalMinutes)} 的间隔（上次 {fetchedAt.Value:MM-dd HH:mm}）");
         }
 
         /// <summary>
@@ -163,10 +244,10 @@ namespace ClashUWP.Backend
         /// ★ <c>nextDue</c> 为 null 时必须写「关闭」，不许写空白 ——
         ///   空白会被读成"坏了"，而这正是本项目反复治的那类无声失效。
         /// </summary>
-        internal static string StatusLine(int intervalHours, DateTime? nextDue, int failStreak)
+        internal static string StatusLine(int intervalMinutes, DateTime? nextDue, int failStreak)
         {
-            if (!IsOn(intervalHours)) return "自动更新 关闭";
-            string s = $"自动更新 {Label(intervalHours)}　下次 " +
+            if (!IsOn(intervalMinutes)) return "自动更新 关闭";
+            string s = $"自动更新 {Label(intervalMinutes)}　下次 " +
                        (nextDue == null ? "—" : $"{nextDue.Value:MM-dd HH:mm}");
             return failStreak > 0 ? $"{s}（连续失败 {failStreak} 次，已退避）" : s;
         }

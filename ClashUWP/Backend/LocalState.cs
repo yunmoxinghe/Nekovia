@@ -78,6 +78,19 @@ namespace ClashUWP.Backend
         internal static Task<string> ReadTextAsync(Windows.Storage.StorageFile file)
             => Windows.Storage.FileIO.ReadTextAsync(file).AsTask();
 
+        /// <summary>
+        /// ★【1.0.156】文件的 (修改时间 ticks, 大小)。
+        ///   缓存失效判据只认这两项 —— 比读一遍正文再比哈希便宜得多，而且对
+        ///   「本应用自己整文件覆盖」这种写入足够精确（内容变必改 mtime）。
+        /// </summary>
+        internal static async Task<(long Ticks, ulong Size)> StampAsync(
+            Windows.Storage.StorageFile file)
+        {
+            Windows.Storage.FileProperties.BasicProperties p =
+                await file.GetBasicPropertiesAsync();
+            return (p.DateModified.Ticks, p.Size);
+        }
+
         /// <summary>读，缺文件回一句占位（debug-out 的 probe 命令用它，不能让调用方崩）。</summary>
         internal static async Task<string> ReadIfExistsAsync(string name)
         {
@@ -102,6 +115,29 @@ namespace ClashUWP.Backend
             var f = await Folder.CreateFileAsync(name,
                 Windows.Storage.CreationCollisionOption.ReplaceExisting);
             await Windows.Storage.FileIO.WriteTextAsync(f, content);
+        }
+
+        /// <summary>
+        /// ★【1.0.156】整文件覆盖写，但先把正文写进临时文件，再原子改名成目标名。
+        ///
+        /// 【为什么要多这一步】<see cref="WriteTextAsync"/> 的 ReplaceExisting 是
+        ///   "先截断、再写正文"：截断到写满之间有一段空窗。订阅正文与 <c>config.yaml</c>
+        ///   会被<b>另一个进程</b>（插件宿主）在拨号/热重载时读取，空窗里读到的就是半截
+        ///   YAML 甚至空文件。改名是原子的 —— 读者要么看到旧版，要么看到新版。
+        ///   ★ 临时文件放在 <b>LocalFolder 根</b>（与目标同卷，改名仍是原子），不放进
+        ///   订阅目录：那个目录会被 <c>SubscriptionManager.ListAsync</c> 整个枚举，
+        ///   残留的 <c>.tmp</c> 会被当成一份订阅；根目录没有任何代码做通配枚举。
+        ///   ★ 固定名字 + ReplaceExisting：崩溃残留只会在下一次写入时被复用，不累积。
+        /// ★ 仍会抛 —— 改不了名（比如目标被独占打开）时保留旧内容比写坏更好，由调用方兜。
+        /// </summary>
+        internal static async Task WriteTextAtomicAsync(
+            Windows.Storage.StorageFolder folder, string name, string content)
+        {
+            var tmp = await Folder.CreateFileAsync(".tmp-" + name,
+                Windows.Storage.CreationCollisionOption.ReplaceExisting);
+            await Windows.Storage.FileIO.WriteTextAsync(tmp, content);
+            await tmp.MoveAsync(folder, name,
+                Windows.Storage.NameCollisionOption.ReplaceExisting);
         }
 
         /// <summary>整文件覆盖写，失败只记滚动日志 —— 旁路诊断专用，绝不带崩主流程。</summary>

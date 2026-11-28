@@ -1,7 +1,7 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetFramework>net11.0-windows10.0.26100.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <Nullable>enable</Nullable>
     <UseUwp>true</UseUwp>
@@ -100,7 +100,7 @@
            否则包内装的是 CoreCLR 构建产物而非 AOT 原生产物。
         2) 开了 IncludePublishItemsOutputGroup 后，ClashUWP.exe 入口桩由发布产物
            （ResolvedFileToPublish）正确提供，无需再手工补 apphost。 -->
-    <AppxPackageSigningEnabled>True</AppxPackageSigningEnabled>
+    <AppxPackageSigningEnabled>False</AppxPackageSigningEnabled>
     <!-- 让 `msbuild -t:Publish`（走 pubxml 的 RID/SelfContained 出 AOT 产物）之后
          追加生成签名 MSIX。等价 VS「创建应用包」在 Publish 阶段产出包。 -->
     <PublishAppxPackage>true</PublishAppxPackage>
@@ -116,7 +116,7 @@
     <AppxAutoIncrementPackageRevision>True</AppxAutoIncrementPackageRevision>
     <GenerateTestArtifacts>False</GenerateTestArtifacts>
     <AppxBundle>Auto</AppxBundle>
-    <AppxBundlePlatforms>x64</AppxBundlePlatforms>
+    <AppxBundlePlatforms>x64|arm64</AppxBundlePlatforms>
     <HoursBetweenUpdateChecks>0</HoursBetweenUpdateChecks>
   </PropertyGroup>
 
@@ -234,7 +234,21 @@
   -->
   <PropertyGroup>
     <MicrosoftWindowsSDKBuildToolsMSIXPackageVersion>1.7.260930100</MicrosoftWindowsSDKBuildToolsMSIXPackageVersion>
-    <PackageCertificateKeyFile>ClashUWP_TemporaryKey.pfx</PackageCertificateKeyFile>
+
+    <!--
+      ★【1.0.162 · Docs/93】pfx 只在侧发档给，StoreOnly 档一律为空。
+        原因：清单生成（Packaging.targets:3556 WinAppSdkGenerateAppxManifest 收到
+        CertificateFile=$(PackageCertificateKeyFile)）会让开发证书的 Subject 顶掉源清单的
+        Identity/@Publisher；而 StoreOnly 档签名用的是按 Package.StoreAssociation.xml 生成的
+        一次性商店证书（Subject=CN=A19C62A9…）。两者一串对不上 ⇒ SignerSign 0x8007000B ⇒
+        VS 报 APPX1204「Failed to sign …_scale-100.msix」。
+        实测（Docs/93 §三）：同一份 1.0.162 资源包，用 CN=gold 那张 pfx 签 → 通过；
+        用 CN=A19C62A9 那张商店证书签 → 0x8007000B。
+        所以：出商店包时这一格必须是空的；出本机侧发包（清单 CN=gold）时才给它。
+      ★ 不要把它改回无条件赋值 —— 那会让商店档悄悄签上 CN=gold 身份，上传后按
+        「无效软件包发布者名称」被退（Docs/90 §一）。
+    -->
+    <PackageCertificateKeyFile Condition="'$(UapAppxPackageBuildMode)' == 'SideloadOnly'">ClashUWP_TemporaryKey.pfx</PackageCertificateKeyFile>
   </PropertyGroup>
 
   <!--

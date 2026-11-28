@@ -74,7 +74,54 @@ namespace ClashUWP.Backend.Mihomo
             IReadOnlyList<KernelView.Group> Groups,
             string Note);
 
-        /// <summary>读 <c>config.yaml</c> 并解析。任何失败降级为 <see cref="View.Found"/>=false。</summary>
+        /// <summary>
+        /// ★【1.0.156】<b>P1</b>：一次解析的缓存 key。
+        ///   = <c>config.yaml</c> 的 <c>(mtime, size)</c> + <c>selection.txt</c> 的 <c>(mtime, size)</c>。
+        ///   <b>为什么必须带台账的戳</b>：离线态点节点只改 <c>selection.txt</c>，config.yaml
+        ///   一个字不动 —— 只按 config 的 mtime 缓存会让"已经记成预设"的界面永远显示旧选择。
+        ///   <b>为什么用戳而不是哈希</b>：本应用对这个文件的写入都是整文件覆盖（见
+        ///   <see cref="LocalState.WriteTextAtomicAsync"/>），内容变必改 mtime；
+        ///   取戳只要一次元数据调用，比读 471.9KB 正文再算摘要便宜两个数量级。
+        /// </summary>
+        internal readonly record struct CacheKey(
+            long ConfigTicks, ulong ConfigSize, long SelectionTicks, ulong SelectionSize);
+
+        private static readonly object _cacheGate = new();
+        private static CacheKey _cacheKey;
+        private static View? _cacheView;
+
+        /// <summary>清缓存（internal：夹具钉子用；产品里没有任何调用方）。</summary>
+        internal static void ResetCache()
+        {
+            lock (_cacheGate)
+            {
+                _cacheKey = default;
+                _cacheView = null;
+            }
+        }
+
+        /// <summary>命中缓存就回视图，否则 null（internal：夹具钉"台账戳变了必须 miss"）。</summary>
+        internal static View? TryCacheHit(CacheKey key)
+        {
+            lock (_cacheGate)
+                return _cacheView != null && _cacheKey.Equals(key) ? _cacheView : null;
+        }
+
+        /// <summary>存缓存（internal：同上）。</summary>
+        internal static void StoreCache(CacheKey key, View view)
+        {
+            lock (_cacheGate)
+            {
+                _cacheKey = key;
+                _cacheView = view;
+            }
+        }
+
+        /// <summary>
+        /// 读 <c>config.yaml</c> 并解析。任何失败降级为 <see cref="View.Found"/>=false。
+        /// ★【1.0.156】按 <see cref="CacheKey"/> 缓存**成功解析**的结果：命中就既不读正文、
+        ///   也不再解析。异常路径与"文件不存在"不进缓存（下一次仍从头走）。
+        /// </summary>
         internal static async Task<View> LoadAsync()
         {
             try
@@ -85,8 +132,19 @@ namespace ClashUWP.Backend.Mihomo
                         "config.yaml 不存在（还没拉取过订阅）——内核未运行时，磁盘上没有可列出的节点定义",
                         Array.Empty<KernelView.Group>(), "");
 
+                (long cfgTicks, ulong cfgSize) = await LocalState.StampAsync(file);
+                // ★ 台账走异步快照（P6）：这条在 3 秒轮询上，同步 IO 会把 UI 线程堵在磁盘上。
+                SelectionStore.Snapshot sel = await SelectionStore.LoadSnapshotAsync();
+                var key = new CacheKey(cfgTicks, cfgSize, sel.MtimeTicks, sel.Size);
+
+                View? cached = TryCacheHit(key);
+                if (cached != null)
+                    return cached;
+
                 string text = await LocalState.ReadTextAsync(file);
-                return Parse(text, SelectionStore.LoadAll());
+                View view = Parse(text, sel.Map);
+                StoreCache(key, view);
+                return view;
             }
             catch (Exception ex)
             {

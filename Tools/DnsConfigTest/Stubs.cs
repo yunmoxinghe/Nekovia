@@ -59,3 +59,16 @@ namespace ClashUWP.Vpn
         internal static string Diag() => "";
     }
 }
+
+namespace ClashUWP.Backend
+{
+    // ★【Docs/96】LocalSettings.Load() 里"通知标题回填"要读订阅键名。
+    // 夹具只链 LocalSettings/SettingsParse，不链前台订阅管理器；这里补一对<b>同名常量</b>：
+    // 值必须与 ClashUWP\Backend\SubscriptionManager.cs 的 const 逐字相同，
+    // 否则测出来的键名是另一套（那就不是"测产品，是测桩"）。
+    internal static class SubscriptionManager
+    {
+        internal const string ActiveKey = "subActive";
+        internal const string NameKey = "subName";
+    }
+}

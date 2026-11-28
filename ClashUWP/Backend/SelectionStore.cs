@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 
 using Windows.Storage;
 
@@ -41,6 +42,16 @@ namespace ClashUWP.Backend
     {
         private const string FileName = "selection.txt";
         private static readonly object _lock = new();
+
+        /// <summary>
+        /// ★【1.0.156】台账的一次快照：内容 + 文件戳。
+        ///   文件戳给 <see cref="Mihomo.ConfigNodeView"/> 拼缓存 key 用 ——
+        ///   <b>只按 config.yaml 的 mtime 缓存会让"离线点节点"不刷新</b>：
+        ///   那时 config.yaml 一个字都没变，变的只有这本台账。
+        ///   ★ 文件不存在 ⇒ 空 map + <c>(0, 0)</c>，属正常路径（首次使用）。
+        /// </summary>
+        internal readonly record struct Snapshot(
+            Dictionary<string, string> Map, long MtimeTicks, ulong Size);
 
         /// <summary>上一次<b>读</b>台账时的错误形态（空 = 没有未处理的读错误）；用来给 3 秒轮询去重。</summary>
         private static string _lastReadError = "";
@@ -84,29 +95,84 @@ namespace ClashUWP.Backend
                 StorageFile file = ApplicationData.Current.LocalFolder
                     .GetFileAsync(FileName).AsTask().GetAwaiter().GetResult();
                 string text = FileIO.ReadTextAsync(file).AsTask().GetAwaiter().GetResult();
-                foreach (string raw in text.Split('\n'))
-                {
-                    var (g, n) = DecodeLine(raw);
-                    if (g != null && n != null)
-                        map[g] = n;   // 同组后者覆盖前者（文件本身是按 key 排序重写的，正常不会重复）
-                }
+                ParseInto(map, text);
                 _lastReadError = "";
             }
             catch (Exception ex)
             {
-                // E_FILE_NOT_FOUND（0x80070002）：还没有这本账，首次使用的正常路径。
-                if (ex.HResult != unchecked((int)0x80070002))
-                {
-                    string kind = OneLine($"{ex.GetType().Name}: {ex.Message}");
-                    if (kind != _lastReadError)
-                    {
-                        _lastReadError = kind;
-                        ClashUWP.Vpn.RollingLog.Warn("selection-store",
-                            $"读 {FileName} 失败（台账按空处理，预设不会回放）：{kind}");
-                    }
-                }
+                ReportReadError(ex);
             }
             return map;
+        }
+
+        /// <summary>
+        /// ★【1.0.156】异步读台账 + 文件戳（<b>P6</b>：这条给 3 秒轮询线程用，
+        ///   不许再让 <see cref="LoadAll"/> 的 <c>.GetResult()</c> 把 UI 线程堵在 IO 上）。
+        ///   <b>先取戳、后读正文</b>：正文若在两者之间被改写，快照上带的戳只会比正文
+        ///   <b>旧</b> ⇒ 缓存 key 下一轮必然变，重读重解析；不会出现"新正文配旧戳"
+        ///   进而命中旧缓存的情况（反过来才会骗人）。
+        ///   ★ 任何失败（含读不出正文）一律回 <c>(0, 0)</c> 戳，让缓存 key 每轮都不同 ——
+        ///   宁可多解析一次，也不能把"读失败"的结果按旧戳缓存起来。
+        /// </summary>
+        internal static async Task<Snapshot> LoadSnapshotAsync()
+        {
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            try
+            {
+                StorageFile? file = await LocalState.TryGetFileAsync(FileName);
+                if (file == null)
+                {
+                    // 还没有这本账：正常路径，戳 (0,0) 表示"无文件"。
+                    _lastReadError = "";
+                    return new Snapshot(map, 0, 0);
+                }
+                (long ticks, ulong size) = await LocalState.StampAsync(file);
+                string text = await LocalState.ReadTextAsync(file);
+                ParseInto(map, text);
+                _lastReadError = "";
+                return new Snapshot(map, ticks, size);
+            }
+            catch (Exception ex)
+            {
+                ReportReadError(ex);
+            }
+            return new Snapshot(map, 0, 0);
+        }
+
+        /// <summary>
+        /// ★【1.0.156】异步读全部已记选择（等价的 <see cref="LoadAll"/>，供轮询/请求线程用）。
+        /// </summary>
+        internal static async Task<Dictionary<string, string>> LoadAllAsync()
+            => (await LoadSnapshotAsync()).Map;
+
+        /// <summary>把台账原文解析进 <paramref name="map"/>（同步/异步两条路径共用这一份判据）。</summary>
+        private static void ParseInto(Dictionary<string, string> map, string text)
+        {
+            foreach (string raw in text.Split('\n'))
+            {
+                var (g, n) = DecodeLine(raw);
+                if (g != null && n != null)
+                    map[g] = n;   // 同组后者覆盖前者（文件本身是按 key 排序重写的，正常不会重复）
+            }
+        }
+
+        /// <summary>
+        /// 读失败的记账（同步/异步共用）：E_FILE_NOT_FOUND 是首次使用的正常路径，其余出声；
+        /// 热路径只在错误形态<b>变化</b>时记一行。
+        /// </summary>
+        private static void ReportReadError(Exception ex)
+        {
+            // E_FILE_NOT_FOUND（0x80070002）：还没有这本账，首次使用的正常路径。
+            if (ex.HResult != unchecked((int)0x80070002))
+            {
+                string kind = OneLine($"{ex.GetType().Name}: {ex.Message}");
+                if (kind != _lastReadError)
+                {
+                    _lastReadError = kind;
+                    ClashUWP.Vpn.RollingLog.Warn("selection-store",
+                        $"读 {FileName} 失败（台账按空处理，预设不会回放）：{kind}");
+                }
+            }
         }
 
         /// <summary>记录一次成功的选择（覆盖同组的旧值）。线程安全。</summary>

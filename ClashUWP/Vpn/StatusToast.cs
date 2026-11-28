@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Windows.Data.Xml.Dom;
+using Windows.Foundation.Metadata;
 using Windows.Storage;
 using Windows.UI.Notifications;
 
@@ -182,9 +183,36 @@ namespace ClashUWP.Vpn
         /// <summary>连续引发失败次数；到 <see cref="MaxShowFailures"/> 就整条循环退出，不再每秒重试。</summary>
         private static int _showFailCount;
 
+        /// <summary>
+        /// ★【置顶】<c>ToastNotification.Priority</c> 在本机能不能设：
+        ///   <c>-1</c> 未查、<c>0</c> 不支持、<c>1</c> 支持。
+        ///   元数据在一个进程生命周期里不会变 ⇒ 只问一次、只记一行日志（与
+        ///   <see cref="PlatformCapability"/> 的缓存口径一致）。
+        /// </summary>
+        private static int _prioritySupport = -1;
+
+        /// <summary>
+        /// ★【划掉后重建】用户划掉状态通知后，最早允许重建的时刻（UTC）。
+        ///
+        /// 【为什么不当场重建】<c>Dismissed</c> 回调到达时，平台对<b>同 tag/group</b> 那条通知的
+        ///   移除事务还没收尾。1.0.154 实测（plugin.log 21:14:30.781）：
+        ///   <c>UserCanceled</c> → 立刻 <c>Show</c> → 2 秒后 <c>TimedOut</c>（正常寿命）→
+        ///   <b>再过 1.4 秒就回 <c>update:NotificationNotFound</c></b>，重建那条几乎立刻又没了；
+        ///   对比 21:15:00 由循环节流路径重建的那条，活了约 4 分钟。
+        ///   ⇒ 重建必须<b>离开回调那一拍</b>：只立"最早时刻"，由循环的 <c>_shown==null</c>
+        ///   分支 2 秒后真正 Show。也要配合把 <c>_lastReRaiseUtc</c> 清零，否则会被 30 秒节流挡住。
+        /// </summary>
+        private static DateTime _rebuildNotBeforeUtc = DateTime.MinValue;
+
+        /// <summary>划掉后是否还欠用户一条"去哪儿关通知"的引导（由循环在重建那一拍补发）。</summary>
+        private static int _guidePending;
+
         /// <summary>连续失败几次就放弃（<c>CreateToastNotifier</c> 成功但 Show 一直失败，
         /// 通常是系统里这个应用的通知被关掉了 —— 每秒重试只会把日志刷满）。</summary>
         private const int MaxShowFailures = 5;
+
+        /// <summary>划掉后隔多久重建（见 <see cref="_rebuildNotBeforeUtc"/> 的实测依据）。</summary>
+        private const int RebuildDelaySeconds = 2;
 
         /// <summary>
         /// ★ 一把锁，锁住"动通知"这件事（Show / Update / Hide）。
@@ -209,16 +237,24 @@ namespace ClashUWP.Vpn
                 return;
             }
 
-            // ★【1.0.81】优先用显示名（如"星链机场"），没有则回退到 subId
+            // ★【1.0.81】优先用显示名（如"星链机场"），没有则回退到 subId。
+            // ★【通知标题】单 profile 模式下基础 profile 的 CustomConfiguration 里
+            //   subId/subDisplayName 都是空的（订阅信息不在 profile 里），此时用
+            //   LocalSettings 从 settings.txt 解析出的生效订阅名；真没有启用订阅
+            //   （本地 config.yaml）才落到"本地配置"，不再把它写成"(默认配置)"。
+            // ★【1.0.156】标题<b>只</b>显示这个回退链的结果，不再套 "ClashUWP · 隧道运行中（…）"
+            //   的包装：用户已在系统通知里看到应用名，重复前缀只压缩了真正有信息量的那截
+            //   （订阅名）。回退链本身一条不删，只是每档都不再包前缀/括号。
             string profile = config.SubDisplayName.Length > 0 ? config.SubDisplayName
                           : config.SubId.Length > 0 ? config.SubId
-                          : "默认配置";
+                          : LocalSettings.ActiveSubscriptionName.Length > 0 ? LocalSettings.ActiveSubscriptionName
+                          : "本地配置";
 
             var cts = new CancellationTokenSource();
             _cts = cts;
             // _notifier / _shown 不用在这里清：上面的 Stop 已经在锁里清过了，
             // 这里再裸写一次反而给旧循环留一个"读到半新半旧状态"的口子。
-            _title = $"ClashUWP · 隧道运行中（{profile}）";
+            _title = profile;
             _lastRate = "";
             _lastTotal = "";
             _sequence = 0;
@@ -228,6 +264,8 @@ namespace ClashUWP.Vpn
             _gaveUp = false;
             _showFailCount = 0;
             _lastReRaiseUtc = DateTime.MinValue;
+            _rebuildNotBeforeUtc = DateTime.MinValue;
+            _guidePending = 0;
             _dismissWhy = "";
             Volatile.Write(ref _dismissPending, 0);
 
@@ -490,11 +528,19 @@ namespace ClashUWP.Vpn
 
                     if (_shown == null)
                     {
-                        // ★ 节流闸门：上一次引发不满 ReRaiseThrottleSeconds 就不再试
-                        //   （用户划掉那条例外 —— HandleDismissed 里已经当场补过发了）。
+                        // ★ 用户划掉后不在这里当场重建：先等过平台移除那条通知的事务
+                        //   （见 _rebuildNotBeforeUtc 的实测依据）。
+                        if (DateTime.UtcNow < _rebuildNotBeforeUtc) continue;
+                        // ★ 节流闸门：上一次引发不满 ReRaiseThrottleSeconds 就不再试。
+                        //   （用户划掉那一次例外：HandleDismissed 已把 _lastReRaiseUtc 清零，
+                        //     改由上面的 _rebuildNotBeforeUtc 控制间隔。）
                         if ((DateTime.UtcNow - _lastReRaiseUtc).TotalSeconds < ReRaiseThrottleSeconds)
                             continue;
                         ShowSilent(notifier, rate, total);
+                        // 划掉后欠的那条引导，跟着重建这一拍补发（不再在 Dismissed 回调里
+                        // 立即 Show —— 同一条移除事务里发新通知也可能被平台吞掉）。
+                        if (Interlocked.Exchange(ref _guidePending, 0) == 1)
+                            TrySendGuide(notifier, "状态通知被划掉后重建");
                         continue;
                     }
 
@@ -597,28 +643,101 @@ namespace ClashUWP.Vpn
                     return;
                 }
                 _reRaised++;
-                _lastReRaiseUtc = DateTime.UtcNow;
-                ShowSilent(notifier, rate, total);
-
-                if (Interlocked.Exchange(ref _guideSentThisSession, 1) == 0 && TryClaimGuideToday())
-                {
-                    try
-                    {
-                        ShowGuide(notifier);
-                        RollingLog.Info("toast", "已发引导通知（普通横幅 +「打开通知设置」按钮）");
-                    }
-                    catch (Exception ex)
-                    {
-                        RollingLog.Warn("toast",
-                            $"引导通知发不出 err={ex.GetType().Name}: {ex.Message}");
-                    }
-                }
+                // ★ 不当场 Show（理由见 _rebuildNotBeforeUtc）：只立"最早重建时刻"。
+                //   _lastReRaiseUtc 清零是为了让循环的 30 秒节流闸门放行这一次迟到重建，
+                //   间隔改由 RebuildDelaySeconds 控制。
+                _rebuildNotBeforeUtc = DateTime.UtcNow.AddSeconds(RebuildDelaySeconds);
+                _lastReRaiseUtc = DateTime.MinValue;
+                // 引导也一起推迟到重建那一拍：这里立即 Show 会和在移除中的状态通知抢同一个 Group。
+                _guidePending = 1;
                 return;
             }
 
             // 系统自己撤下的（TimedOut / ApplicationHidden）或从 Update 返回值分不清原因的
             // （NotificationNotFound）：这里<b>只记账不补发</b> —— 补发统一由循环的节流闸门
             // （_shown==null 那条）按 ReRaiseThrottleSeconds 决定，否则一秒一条 Show。
+        }
+
+        /// <summary>
+        /// ★【置顶 · 能力闸】<c>ToastNotification.Priority</c> 是 15063（UniversalApiContract v4.0）
+        /// 才引入的成员，而清单 <c>TargetDeviceFamily MinVersion</c> 仍是 <c>10.0.0.0</c>
+        /// （见 Package.appxmanifest）⇒ 承诺能装的最低版本上它<b>不保证存在</b>。
+        /// 所以按<b>成员</b>查而不是按版本号猜（与 <see cref="PlatformCapability"/> 同一口径）。
+        ///
+        /// 【失败方向】查询本身抛异常 ⇒ 当作"不支持"：置顶只是排序优化，缺了不能影响
+        ///   "隧道状态可见"，所以这里不改通知的任何其它行为，只跳过这一格。
+        ///   （与数据面那条 fail-open 方向相反，原因就是代价不对称：那边缺成员会"装上但没包"。）
+        /// 【缓存】元数据在一个进程里是常量 ⇒ 只问一次；不支持时只记<b>一行</b>日志。
+        /// </summary>
+        private static bool ToastPrioritySupported()
+        {
+            int cached = Volatile.Read(ref _prioritySupport);
+            if (cached >= 0) return cached == 1;
+
+            bool ok;
+            string why = "";
+            try
+            {
+                ok = ApiInformation.IsPropertyPresent(
+                    "Windows.UI.Notifications.ToastNotification", "Priority");
+            }
+            catch (Exception ex)
+            {
+                // 探针坏了不等于成员不存在，但两件事在"要不要设"上处理相同：都按不设。
+                ok = false;
+                why = $"探测异常 {ex.GetType().Name}: {ex.Message}";
+            }
+
+            Volatile.Write(ref _prioritySupport, ok ? 1 : 0);
+            if (!ok)
+            {
+                string tail = why.Length == 0 ? "" : $"（{why}）";
+                RollingLog.Info("toast",
+                    $"ToastNotification.Priority 不可用{tail}" +
+                    "⇒ 跳过置顶（需 10.0.15063+/UniversalApiContract v4.0），通知照常发送");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// ★【置顶】把一条<b>状态类</b>通知标成高优先级。
+        ///
+        /// 【对应哪个用户开关】Windows 11 的 设置→系统→通知→（应用）里有
+        ///   "Priority of this app's notifications"，可选 Top / High / Normal。
+        ///   用户手动调到 High 之后，本应用的通知会排到通知中心最上面（用户实测）。
+        ///   作者侧能对上的就是 <c>ToastNotification.Priority = High</c> 这一格；
+        ///   Top 那一档<b>没有对应的公开枚举值</b>（枚举只有 Default/High），High 是 API 的上限。
+        ///
+        /// 【只有 Show 能登记】<c>ToastNotifier.Update(NotificationData, tag, group)</c>
+        ///   的参数里<b>没有</b>优先级 ⇒ Priority 只在"这条通知被 Show 出去"的那一拍生效：
+        ///   · 首次引发：这里设 High，随 <see cref="ShowSilent"/> 的 <c>Show</c> 生效；
+        ///   · 被划掉后重建：仍走 <see cref="ShowSilent"/> 的同 tag/group <b>替换</b>
+        ///     （官方对照表："Replacing … Moves the notification to the top of Action Center"），
+        ///     每次都是新对象，会重新设 High ⇒ 替换路径同样生效；
+        ///   · 每秒内容刷新：走 <c>Update</c>（官方："Leaves the notification in place within
+        ///     Action Center"），它<b>不移动、也不重新登记优先级</b> —— 这正是要的：
+        ///     置顶在 Show 那一拍完成，而不是每秒把这条通知重新顶回去、把别人的新通知挤下去。
+        ///
+        /// 【不叠加 scenario】只设 Priority，不设 <c>scenario</c>：<c>reminder</c>/<c>alarm</c>/
+        ///   <c>incomingCall</c>/<c>urgent</c> 那几档带额外行为（停留不消失、响铃/循环响、
+        ///   全屏抢占、绕过专注模式），目标只是"排在最上面"，不是"打扰"。
+        ///   另外官方 Remarks 写明 High 在 connected standby 下可能唤醒屏幕（Surface 类设备），
+        ///   那是设备电源策略决定的、API 侧关不掉；本通知是 <c>SuppressPopup</c> 的静默通知，
+        ///   不会出横幅，能做的只有"不叠加 scenario"。
+        /// </summary>
+        private static void ApplyHighPriority(ToastNotification toast)
+        {
+            if (!ToastPrioritySupported()) return;
+            try
+            {
+                toast.Priority = ToastNotificationPriority.High;
+            }
+            catch (Exception ex)
+            {
+                // 设不上就照常发：置顶只是排序优化，不能因为一格元数据把整条状态通知丢掉。
+                RollingLog.Warn("toast",
+                    $"设置高优先级失败（通知照发）err={ex.GetType().Name}: {ex.Message}");
+            }
         }
 
         /// <summary>静默引发常驻那条：SuppressPopup + silent audio ⇒ 只进通知中心，不出横幅。</summary>
@@ -638,6 +757,11 @@ namespace ClashUWP.Vpn
                 toast.Dismissed += OnToastDismissed;
                 toast.Failed += OnToastFailed;
 
+                // ★【置顶】必须放在 Show 之前：Priority 是随"这条通知被引发"登记的，
+                //   而这里正是首次引发与"被划掉后重建"共用的<b>替换</b>路径
+                //   （同 tag/group 重新 Show ⇒ 官方语义是移到通知中心顶部）。
+                ApplyHighPriority(toast);
+
                 notifier.Show(toast);
                 _shown = toast;
                 // ★【1.0.79 · §8-E】每一次"真的动了平台"都记时刻：循环那边的节流闸门读它。
@@ -654,6 +778,12 @@ namespace ClashUWP.Vpn
             {
                 // 连续失败到上限就不再重试：多半是系统里本应用的通知被关掉了，
                 // 每秒一次只会把 plugin.log 刷满同一句话（热路径禁记的那条纪律同样适用在这里）。
+                //
+                // ★ 重建失败不能只留一行日志：用户看到的是"通知怎么也回不来"。
+                //   补发那条引导（正文写明去 设置→系统→通知 关它，并带直达按钮），
+                //   让失败至少有一条用户看得懂的解释；真被系统关掉时引导也发不出，
+                //   那就只剩这行 Warn —— 但那是平台限制，不是我们静默。
+                TrySendGuide(notifier, "状态通知重建失败");
                 if (++_showFailCount >= MaxShowFailures)
                 {
                     _gaveUp = true;
@@ -665,7 +795,17 @@ namespace ClashUWP.Vpn
             }
         }
 
-        /// <summary>引导那条：普通通知（<b>不</b>压横幅，用户要看得见才会照做）。</summary>
+        /// <summary>
+        /// 引导那条：普通通知（<b>不</b>压横幅，用户要看得见才会照做）。
+        ///
+        /// ★【不设高优先级（取舍）】它是<b>一次性说明</b>，不是"当前状态"：
+        ///   ① 高优先级的意义是"状态一直在时排在最上面"，而引导只是叫用户去关通知，
+        ///      没有"必须长期压在最上面"的理由；
+        ///   ② 它已经 <c>SuppressPopup = false</c>（会出横幅），可见性靠横幅就够；
+        ///   ③ 设成 High 后它会和状态那条抢同一个 group 的顶部 —— 引导压在真正的状态上面，
+        ///      反而把用户最需要看的那条挤下去。
+        ///   ⇒ 状态类（会话活着就一直在）用 High；一次性引导用普通优先级。
+        /// </summary>
         private static void ShowGuide(ToastNotifier notifier)
         {
             XmlDocument doc = new XmlDocument();
@@ -677,6 +817,34 @@ namespace ClashUWP.Vpn
                 SuppressPopup = false
             };
             notifier.Show(toast);
+        }
+
+        /// <summary>
+        /// 会话内最多一条 / 每天最多一条的"引导通知"发送器。调用点有两处：
+        /// 状态通知被用户划掉后重建的那一拍、以及静默重建失败时。
+        ///
+        /// 【为什么失败也要发】失败通常意味着系统里本应用的通知被关掉了 —— 这时引导也发不出，
+        ///   但那只是平台限制；真正该避免的是"通知没了、用户不知道去哪儿改设置"而日志里只有一行 Warn。
+        ///   发送本身不抛到调用方：通知失败不能把隧道收尾/刷新循环带崩。
+        /// </summary>
+        private static void TrySendGuide(ToastNotifier notifier, string why)
+        {
+            if (Interlocked.Exchange(ref _guideSentThisSession, 1) != 0) return;
+            if (!TryClaimGuideToday())
+            {
+                RollingLog.Info("toast", $"引导通知今天已发过（{why}）");
+                return;
+            }
+            try
+            {
+                ShowGuide(notifier);
+                RollingLog.Info("toast", $"已发引导通知（{why}；普通横幅 +「打开通知设置」按钮）");
+            }
+            catch (Exception ex)
+            {
+                RollingLog.Warn("toast",
+                    $"引导通知发不出（{why}）err={ex.GetType().Name}: {ex.Message}");
+            }
         }
 
         private static void OnToastDismissed(ToastNotification sender, ToastDismissedEventArgs args)
@@ -704,6 +872,7 @@ namespace ClashUWP.Vpn
             }
             // 极端时序（刚 Show 就 Stop，或 Show 失败过）：Hide 只认 tag+group，
             // 造一条同 tag/group 的空壳去撤即可，内容无所谓。
+            // ★ 不设 Priority：它只用于撤下，从不出现在通知中心。
             XmlDocument doc = new XmlDocument();
             doc.LoadXml(StatusXml());
             ToastNotification stub = new ToastNotification(doc)
@@ -805,6 +974,20 @@ namespace ClashUWP.Vpn
         ///     <see cref="ClashUWP.Backend.SubscriptionProtocol"/> 顶部那条边界）。
         ///     nonce 每次会话随机、由本进程写进 <c>LocalState\toast-nonce.txt</c>，
         ///     前台比对不上就只记日志不动手 —— 网页猜不到这串。
+        ///
+        /// ★★【1.0.156 · 「断开连接」改走后台激活，这一条是修"点了闪一下窗口"】
+        ///   1.0.122~1.0.155 按钮写的也是 <c>activationType='protocol'</c>，而
+        ///   <b>协议激活 = 前台激活</b>：平台先把应用前台化（冷启动放开屏图 /
+        ///   <c>SplashScreen</c>，热启动把窗口提到最前），再派发 <c>Activated</c>；
+        ///   <c>App.HandleActivation</c> 里"是断开就不补建外壳"省掉的只是<b>建窗口</b>，
+        ///   省不掉平台那次前台化 ⇒ 用户看到"闪一下"。1.0.155 装机实测仍然闪，
+        ///   所以这条不再用"建完再藏/立刻关"那类补丁，换成不产生任何窗体的激活类型。
+        ///   官方对 <c>background</c> 的原话是"<i>your corresponding background task is
+        ///   triggered, and you can execute code in the background without interrupting
+        ///   the user</i>"，处理落在 <see cref="ClashUWP.App.OnBackgroundActivated"/>
+        ///   （任务 <c>ClashUWP.ToastAction</c>，进程内、不改清单）。
+        ///   <b>正文那行仍是 <c>protocol</c></b>：点正文的全部意义就是唤起前台界面。
+        ///   <c>arguments</c> 原串不变，解析复用 <c>TryParseAppAction</c>，nonce 照验。
         /// </summary>
         private static string StatusXml() =>
             "<toast launch='clashuwp://open' activationType='protocol'>" +
@@ -816,7 +999,7 @@ namespace ClashUWP.Vpn
                 "</binding>" +
               "</visual>" +
               "<actions>" +
-                $"<action content='断开连接' activationType='protocol' arguments='clashuwp://disconnect?n={_nonce}'/>" +
+                $"<action content='断开连接' activationType='background' arguments='clashuwp://disconnect?n={_nonce}'/>" +
               "</actions>" +
               "<audio silent='true'/>" +
             "</toast>";

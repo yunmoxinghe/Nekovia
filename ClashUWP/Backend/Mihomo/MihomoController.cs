@@ -1666,8 +1666,14 @@ namespace ClashUWP.Backend.Mihomo
                 ResetReplayState();
                 return "";
             }
+            // ★【1.0.156 · P1】可达但这一轮 /proxies 没答 ⇒ snap.Groups 是上一次全量的缓存。
+            //   拿它当"内核现值"比台账，会把已经过期的 Now 看成漂移、反复 PUT 同一个选择
+            //   （口径同轻量读那条注释）。不回放，也不清冷却：这不是"不可达"。
+            if (!snap.GroupsValid) return "";
 
-            var saved = SelectionStore.LoadAll();
+            // ★【1.0.156 · P6】台账改异步读：这一路挂在 3 秒轮询上，
+            //   旧的 <c>LoadAll()</c> 用 <c>.GetResult()</c> 同步阻塞在 UI 线程的磁盘 IO 上。
+            var saved = await SelectionStore.LoadAllAsync();
             if (saved.Count == 0) return "";
 
             var plan = SelectionReplayPolicy.Plan(

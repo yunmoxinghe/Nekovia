@@ -139,13 +139,13 @@ namespace ClashUWP.Frontend
         private DateTime _prevTrafficAt = DateTime.MinValue;
 
         // ---- 订阅自动更新档位（★【1.0.119】小时数，0=关）----
-        //   ★ 这份状态只是<b>画给按钮看的</b>；执行环读的是 <c>AppSettings.SubAutoHours</c>。
-        //   两者由 <c>SetSubscriptionAutoHoursAsync</c> 一起改（落盘 + 改现值），
+        //   ★ 这份状态只是<b>画给按钮看的</b>；执行环读的是 <c>AppSettings.SubAutoMinutes</c>。
+        //   两者由 <c>SetSubscriptionAutoMinutesAsync</c> 一起改（落盘 + 改现值），
         //   所以不会出现"按钮亮了、环还在按旧档位跑"。
-        private Action<int> _setSubAutoHours = _ => { };
+        private Action<int> _setSubAutoMinutes = _ => { };
 
         // ---- IPv6 档位（★【1.0.126 · 界面出口】0=不动 1=堵泄漏 2=全链路）----
-        //   同 _setSubAutoHours 的口径：这份状态只是<b>画给按钮看的</b>，隧道用的是插件侧
+        //   同 _setSubAutoMinutes 的口径：这份状态只是<b>画给按钮看的</b>，隧道用的是插件侧
         //   每次 Connect 现读的 <c>LocalSettings.Ipv6</c>；<c>ProfileGate.SetIpv6ArmAsync</c>
         //   把落盘与两份现值一起改掉，所以不会出现"按钮亮了、热重载还按旧档改写内核配置"。
         private Action<int> _setIpv6Arm = _ => { };
@@ -166,6 +166,10 @@ namespace ClashUWP.Frontend
         private string _splitKind = "name";
         private string _splitIdentity = "";
         private string _splitTarget = "DIRECT";
+
+        // ★【1.0.141 · 状态通道】当前页镜像。轮询循环的空依赖闭包里读不到 UseState 的 page，
+        //   而"代理页要全量组表、其它页只要轻量读数"必须由当前页决定 ⇒ 与其它值镜像同一纪律。
+        private int _currentPage = PageHome;
 
         // ---- DNS 覆盖（1.0.40 · DNS 可配）----
         // 编辑器直接拿整份 dns-config.txt 的原文：它是一行一个键值的配置文本，
@@ -201,7 +205,7 @@ namespace ClashUWP.Frontend
             var (sortMode, setSortMode) = UseState(NodeSort.Mode.Original);
             // ★【1.0.119 · 订阅自动更新】初值先按"关"画，挂载时从 settings.txt 现读一次再纠正
             //   （纠正那一段的理由写在挂载效果里，别在这儿重复）。
-            var (subAutoHours, setSubAutoHours) = UseState(AppSettings.DefaultSubAutoHours);
+            var (subAutoMinutes, setSubAutoMinutes) = UseState(AppSettings.DefaultSubAutoMinutes);
             // ★【1.0.126 · IPv6 界面出口】同样先按产品默认档画，挂载时随 AppSettings 现读纠正一次。
             //   ★【1.0.132】初值不再是写死的 0，而是 <see cref="LocalSettings.Ipv6ArmDefault"/>：
             //   原文那句"初值必须是产品默认那一档"本来就要求跟默认档同值，1.0.130 抬档时
@@ -236,7 +240,7 @@ namespace ClashUWP.Frontend
             _setSubActive = setSubActive;
             _setConnectedSub = setConnectedSub;
             _setTraffic = setTraffic;
-            _setSubAutoHours = setSubAutoHours;
+            _setSubAutoMinutes = setSubAutoMinutes;
             _setIpv6Arm = setIpv6Arm;
             _setSplitLines = setSplitLines;
             _setSplitNote = setSplitNote;
@@ -262,6 +266,7 @@ namespace ClashUWP.Frontend
             //   · _subUrl 恒为 "" ⇒「拉取并启用」永远报"订阅 URL 不能为空"。
             _subUrl = subUrl;
             _subActive = subActive;
+            _currentPage = page;
 
             // 取证与调试通道的装配交给后端，前端只负责在首次渲染时点一次火。
             Diagnostics.StartOnce();
@@ -271,6 +276,21 @@ namespace ClashUWP.Frontend
             UseEffect(() =>
             {
                 var cts = new System.Threading.CancellationTokenSource();
+
+                // ★【1.0.141 · 状态通道】窗口可见性决定轮询节拍：
+                //   可见 2 秒（用户正在看），不可见 30 秒（最小化/被遮挡时只剩后台对账需求）。
+                //   ★ 订阅必须在这里（UseEffect 回调即 UI 线程），轮询线程只读 volatile 字段 ——
+                //   从后台线程读 Window.Visible 会踩 XAML 线程亲和性。
+                var coreWindow = Windows.UI.Xaml.Window.Current?.CoreWindow;
+                var visHandler = new Windows.Foundation.TypedEventHandler<
+                    Windows.UI.Core.CoreWindow, Windows.UI.Core.VisibilityChangedEventArgs>(
+                    (s, e) => App.IsWindowVisible = e.Visible);
+                if (coreWindow != null)
+                {
+                    App.IsWindowVisible = coreWindow.Visible;
+                    coreWindow.VisibilityChanged += visHandler;
+                }
+
                 _ = Task.Run(async () =>
                 {
                     // ★★【1.0.86 · Docs/36】回填判据从"边沿触发"改回<b>电平触发</b>。
@@ -297,6 +317,14 @@ namespace ClashUWP.Frontend
                     int owedTick = 0;
                     // ★【1.0.104】上一次补扫<b>结束时</b>的台账快照，用来认出"补不动"（见使用处）。
                     string owedAfterLastSweep = "";
+                    // ★【1.0.156 · P4】回填（adopt）的退避账：
+                    //   · adoptAttemptFor —— 上一次尝试过的 connectedSub（同一条不再每 2 秒重来）；
+                    //   · adoptRetryAtMono —— 下一次允许尝试的时刻（失败后按 2/5/10/30 分钟退避）；
+                    //   · adoptFailStreak —— 连续失败次数，选退避档用。
+                    //   三条都是轮询循环的局部量（与 pendingRealign 同一条纪律）。
+                    string adoptAttemptFor = "";
+                    long adoptRetryAtMono = 0;
+                    int adoptFailStreak = 0;
                     // ★【1.0.80】轮询异常要出声，但<b>只在"错误类型变了"时出声</b>：
                     //   这里是 3 秒一次的循环，每轮都记就成了刷屏（滚动日志的行格式是
                     //   看门狗的机器契约，热路径禁记）。旧写法是裸 <c>catch { }</c>，
@@ -304,12 +332,59 @@ namespace ClashUWP.Frontend
                     //   的读数上，界面看着"Connected"，实际早就读不出来了，日志里查不到任何痕迹。
                     string lastPollError = "";
 
+                    // ★【1.0.141 · 状态通道】两份"已应用"的账：
+                    //   · applied 按 Epoch+Revision 认新旧（推送接入后乱序/重复在这里丢掉）；
+                    //   · 其余几个是<b>槽位</b>比较，只有值真的变了才调 setter ——
+                    //     Reactor 的 setState 会整页重渲染，3 秒一次无条件刷是全屏在闪。
+                    StatusChannel.Snapshot? applied = null;
+                    string lastVpnStatusText = "";
+                    string lastKernelSig = "";
+                    int round = 0;
+
                     while (!cts.IsCancellationRequested)
                     {
+                        // ★ 挂起期间不读：平台会把进程冻住，但恢复那一拍必须立刻重读，
+                        //   不能被醒来时残留的 Task.Delay 拖 30 秒。
+                        if (App.IsSuspended)
+                        {
+                            try { await App.ArmResumeWait(); }
+                            catch { break; }
+                            continue;
+                        }
+
                         try
                         {
-                            var s = await KernelView.LoadAsync();
-                            _setSnap(s);
+                            // ★【1.0.141】一次读通道，不再分别读状态 + 订阅 id + 内核。
+                            //   代理页需要组表（全量），其它页只要运行态/连接/流量（轻量）。
+                            round++;
+                            bool wantFull = round == 1
+                                          || _currentPage == PageProxy
+                                          || round % 10 == 0;
+                            StatusChannel.Snapshot st = await StatusChannelRuntime.ReadAsync(
+                                wantFull ? StatusChannelRuntime.ReadMode.Full
+                                         : StatusChannelRuntime.ReadMode.Light,
+                                // ★【1.0.156 · P2】UI 不读订阅引用这一格，别让 3 秒轮询每 10 秒重建一次
+                                //   （那是两遍 settings.txt + 全部订阅 YAML 全解析）。
+                                includeSubscription: false);
+
+                            // ★ 按 Revision 去重：同 Epoch 内只看更大的；Epoch 变了就是新生产者。
+                            //   重复/乱序时沿用已应用那份，不 setState（推送接入后这条才会常走）。
+                            if (!StatusChannel.Accept(applied, st))
+                                st = applied!;
+                            else
+                                applied = st;
+
+                            KernelView.Snapshot s = st.Kernel
+                                ?? KernelView.Snapshot.Failed("状态通道没有内核快照");
+
+                            // ★ 槽位化：内核快照只有"结构/选择/连接身份/计数/来源"变了才进 setter。
+                            //   流量累计每秒都在变，走下面独立的 traffic 槽，不触发整页重渲染。
+                            string kernelSig = KernelSignature.Build(s);
+                            if (kernelSig != lastKernelSig)
+                            {
+                                lastKernelSig = kernelSig;
+                                _setSnap(s);
+                            }
 
                             // ★【1.0.119 · G6】实时流量：内核给的是累计字节，速率靠<b>相邻两轮差分</b>。
                             //   判据（首样/计数器回退/间隔非正 ⇒ "未知"而不是 0）全在
@@ -326,11 +401,19 @@ namespace ClashUWP.Frontend
                             //     与"重连后这次"跨一段不可达窗口相减 —— 那段窗口里内核可能已经
                             //     重启过，计数器回退会被算成一次突发（判据 2 兜得住，但那是运气，
                             //     不是设计；窗口长度本身也是未知的，速率的分母就不成立）。
-                            if (s.Ok)
+                            if (s.Ok && s.TrafficValid)
                             {
                                 DateTime nowT = DateTime.Now;
-                                var rate = TrafficRate.Between(_prevUp, _prevDown, _prevTrafficAt,
-                                    s.Totals.Upload, s.Totals.Download, nowT);
+                                // ★【1.0.141】速率主路径改成内核 1Hz 推送（/traffic 的 up/down
+                                //   本身就是"这一秒的字节数"）。差分只在推送断开时兜底 ——
+                                //   轮询间隔变成自适应之后，差分的分母不再固定 3 秒，
+                                //   拿它当主路径会画出"30 秒平均成 1 秒"的假速率。
+                                var push = KernelTrafficStream.Latest(TimeSpan.FromSeconds(3));
+                                TrafficRate.Rate rate = push.HasValue
+                                    ? TrafficRate.FromPush(push.Value.Up, push.Value.Down)
+                                    : TrafficRate.Between(_prevUp, _prevDown, _prevTrafficAt,
+                                        s.Totals.Upload, s.Totals.Download, nowT);
+                                // 差分账本仍要跟住累计值：推送断掉的那一拍能立刻接上。
                                 _prevUp = s.Totals.Upload;
                                 _prevDown = s.Totals.Download;
                                 _prevTrafficAt = nowT;
@@ -341,8 +424,13 @@ namespace ClashUWP.Frontend
                             else
                             {
                                 _prevTrafficAt = DateTime.MinValue;
-                                _setTraffic("速率 读不到（内核不可达）　" +
-                                            "重连后第一拍是「首次采样」，不拿断开前的读数跨窗口做差");
+                                // ★【1.0.156】区分"内核没在跑"与"内核在跑但这一轮连接端点没答"：
+                                //   后者不是断连，按断连措辞画会把"内核可达"这一事实抹掉。
+                                _setTraffic(s.Ok
+                                    ? "速率 读不到（内核在跑，本轮连接数据端点没答）　" +
+                                      "重连后第一拍是「首次采样」"
+                                    : "速率 读不到（内核不可达）　" +
+                                      "重连后第一拍是「首次采样」，不拿断开前的读数跨窗口做差");
                             }
 
                             // ★【1.0.81 · Q4 / 1.0.119 重写】把本轮快照交给回放：
@@ -350,32 +438,35 @@ namespace ClashUWP.Frontend
                             //   （旧那只 bool 闩在读台账前就置位，且复位只挂在下面这个 catch 上，
                             //   而内核不可达是 Ok=false 不抛 ⇒ 闩一置上就再也不回放）。
                             //   内核重启/快速重连落在两次轮询之间也追得上；无漂移时一个 PUT 都不发。
-                            string replayMsg = await MihomoController.ReplaySelectionsAsync(s);
-                            if (replayMsg.Length > 0)
-                                RollingLog.Info("selection-replay", replayMsg);
-                            // ★ 同时刷新 VPN 连接状态：系统快速设置发起的连接绕过了我们的
-                            //   按钮，前台没有回调，只能靠轮询反映真实 ConnectionStatus。
-                            // ★【1.0.96 · Docs/51】这一句单独兜一层：状态读数失败只许影响这一行
-                            //   （画成「状态读不出」），既不许把异常文本留在状态槽里，
-                            //   也不许把整轮轮询（回填 + 边沿对账）一起带走。
-                            string status;
-                            try
+                            // ★【1.0.141】回放只吃全量快照：轻量读的组表是上一次全量的缓存，
+                            //   拿它比选择台账会"看见"已经过期的 Now 而反复 PUT 同一个选择。
+                            if (wantFull)
                             {
-                                status = await ProfileGate.StatusAsync();
+                                string replayMsg = await MihomoController.ReplaySelectionsAsync(s);
+                                if (replayMsg.Length > 0)
+                                    RollingLog.Info("selection-replay", replayMsg);
                             }
-                            catch (Exception exStatus)
+
+                            // ★【1.0.141 · 状态通道】状态与订阅 id 来自<b>同一次</b>平台读数，
+                            //   不会再出现"Connected 但订阅 id 空"的自相矛盾拍。
+                            string status = StatusChannel.LegacyStatusText(st);
+                            if (status == ProfileGate.StatusUnreadable
+                                && st.Failure != null
+                                && st.Failure.Code != lastPollError)
                             {
-                                status = ProfileGate.StatusUnreadable;
-                                string kindStatus =
-                                    $"状态读数失败 {exStatus.GetType().Name}: {exStatus.Message}";
-                                if (kindStatus != lastPollError)
-                                {
-                                    RollingLog.Warn("ui-poll",
-                                        $"本轮状态读不出（同类不再重复记）：{kindStatus}");
-                                    lastPollError = kindStatus;
-                                }
+                                // 与旧实现同口径：只在这一类读数失败第一次出现时出声，
+                                // 每 2 秒记一条会把热路径的日志格式淹掉（看门狗按行契约读）。
+                                RollingLog.Warn("ui-poll",
+                                    $"本轮状态读不出（同类不再重复记）：{st.Failure.Code}");
+                                lastPollError = st.Failure.Code;
                             }
-                            _setVpnStatus(status);
+
+                            // ★ 槽位比较：文本没变就不 setState（Reactor 的 setState 会整页重渲染）。
+                            if (status != lastVpnStatusText)
+                            {
+                                lastVpnStatusText = status;
+                                _setVpnStatus(status);
+                            }
 
                             // ★【1.0.107 · Docs/54】凡读到活会话而前台还没有哨兵 ⇒ 认领
                             //   （<see cref="VpnSession.AdoptLiveSessionIfUnprotected"/>）。
@@ -383,7 +474,7 @@ namespace ClashUWP.Frontend
                             //   平台自发重拨、臂 C 无头长期在线之后重开 app。
                             //   这一层只负责"别让保护缺位"；哨兵自己会再前置确认，
                             //   判据不可信不动手的闸在 HealthMonitor 里原样保留。
-                            if (status == "Connected")
+                            if (st.Phase == StatusChannel.ConnectionPhase.Connected)
                                 ProfileGate.AdoptLiveSession();
 
                             // ★★【1.0.86 · Docs/36 B 案】回填改成<b>电平触发</b>。
@@ -397,38 +488,52 @@ namespace ClashUWP.Frontend
                             //   【为什么要让路给切换】A 案的切换有几秒窗口：账本已改成新订阅、
                             //   旧会话还没断干净，这一刻闯进来就会把用户刚点的切换撤销
                             //   （= 1.0.72 那条坑换个方向复发）。切换进行中一律不动账本。
-                            string connectedSub = await ProfileGate.ConnectedSubAsync();
-                            _setConnectedSub(connectedSub);
+                            // ★【1.0.141】来自同一份快照，不再单开一次全量枚举。
+                            // ★【1.0.156 · P3】<b>读不出不产生边沿</b>。
+                            //   平台状态读失败时（<c>Failure.Code=platform.status-unreadable</c>，
+                            //   走 <c>ConnectionPhase.Unknown</c>）<c>ConnectedSubId</c> 必然是空串，
+                            //   旧代码会把它当成"隧道刚断"：清空生效订阅、打一条"系统侧已断开（此前 X）"、
+                            //   额外查一次并发平台在读的会话、再欠一次对账 —— 全是拿"读不到"当"没有"。
+                            //   现在整段边沿判定都挂在 readable 上：读不出就<b>保留</b>上一次可信的
+                            //   <c>lastConnectedSub</c>/<c>connectedSub</c> 槽，什么都不改。
+                            string connectedSub = st.ConnectedSubId;
+                            bool readable = st.Phase != StatusChannel.ConnectionPhase.Unknown;
+                            if (readable)
+                            {
+                                if (connectedSub != lastConnectedSub)
+                                    _setConnectedSub(connectedSub);
 
-                            // 并发观测仍按边沿：只在读数变化时查一次，不每 3 秒查一遍。
-                            bool changed = connectedSub != lastConnectedSub;
-                            // ★【1.0.95 · Docs/50】会话边沿 ⇒ 欠一次对账（真正推的位置在下面）。
-                            //   【为什么在算完 changed 就当场合上，不在下面补】firstPoll 在
-                            //   <c>if (firstPoll)</c> 分支里会被就地置 false，等走到推送那段
-                            //   已经分不清"本轮是不是首轮"了 ⇒ 首轮会多推一遍重复的边沿对账。
-                            if (changed && !firstPoll)
-                                pendingRealign = true;
-                            if (firstPoll)
-                            {
-                                firstPoll = false;
-                                if (connectedSub.Length > 0)
-                                    RollingLog.Info("profile-sub-adopt",
-                                        $"启动基线：隧道连着 {connectedSub}，生效记为 {_subActive.Id}" +
-                                        "（电平判定，本轮起按隧道跟账）");
+                                // 并发观测仍按边沿：只在读数变化时查一次，不每 3 秒查一遍。
+                                bool changed = PollEdgePolicy.IsSessionEdge(
+                                    st.Phase, lastConnectedSub, connectedSub);
+                                // ★【1.0.95 · Docs/50】会话边沿 ⇒ 欠一次对账（真正推的位置在下面）。
+                                //   【为什么在算完 changed 就当场合上，不在下面补】firstPoll 在
+                                //   <c>if (firstPoll)</c> 分支里会被就地置 false，等走到推送那段
+                                //   已经分不清"本轮是不是首轮"了 ⇒ 首轮会多推一遍重复的边沿对账。
+                                if (changed && !firstPoll)
+                                    pendingRealign = true;
+                                if (firstPoll)
+                                {
+                                    firstPoll = false;
+                                    if (connectedSub.Length > 0)
+                                        RollingLog.Info("profile-sub-adopt",
+                                            $"启动基线：隧道连着 {connectedSub}，生效记为 {_subActive.Id}" +
+                                            "（电平判定，本轮起按隧道跟账）");
+                                }
+                                else if (changed)
+                                {
+                                    // ★【快速面板改造】切换瞬间顺带看一眼有没有"两条同时 Connected"：
+                                    //   平台对同插件并行没有实测背书，这里只记日志不拆会话。
+                                    string parallel = await ProfileGate.ParallelConnectedAsync();
+                                    if (parallel.Length > 0)
+                                        RollingLog.Warn("profile-parallel",
+                                            $"多条 profile 同时 Connected：{parallel}（并发行未实测，仅记录）");
+                                    if (connectedSub.Length == 0 && lastConnectedSub.Length > 0)
+                                        RollingLog.Info("profile-sub-adopt",
+                                            $"系统侧已断开（此前 {lastConnectedSub}），生效订阅保持不变");
+                                }
+                                lastConnectedSub = connectedSub;
                             }
-                            else if (changed)
-                            {
-                                // ★【快速面板改造】切换瞬间顺带看一眼有没有"两条同时 Connected"：
-                                //   平台对同插件并行没有实测背书，这里只记日志不拆会话。
-                                string parallel = await ProfileGate.ParallelConnectedAsync();
-                                if (parallel.Length > 0)
-                                    RollingLog.Warn("profile-parallel",
-                                        $"多条 profile 同时 Connected：{parallel}（并发行未实测，仅记录）");
-                                if (connectedSub.Length == 0)
-                                    RollingLog.Info("profile-sub-adopt",
-                                        $"系统侧已断开（此前 {lastConnectedSub}），生效订阅保持不变");
-                            }
-                            lastConnectedSub = connectedSub;
 
                             // ★★【1.0.95 · Docs/50】"跳过（断开后再对账）"这句话的执行者在这儿。
                             //   【为什么挂在会话边沿】Ensure/prune 对非 Disconnected 的条目一律跳过，
@@ -451,7 +556,10 @@ namespace ClashUWP.Frontend
                             //   所以 1.0.95~1.0.110 每一条「边沿对账」汇总行结尾都是
                             //   <c>prune 幽灵 profile：删 N / 留 M</c> 而不是 Docs/50 §五 第 3 条
                             //   要求的「本轮不 prune（…）」—— 那条装机判据从未成立过（实测见 Docs/56 §二）。
-                            if (pendingRealign && !ProfileGate.SwitchInProgress)
+                            // ★【1.0.156 · P3】读不出时<b>不</b>跑枚举与对账：这一轮的输入本来就不可信，
+                            //   跑一轮只会白撞 VpnManagementAgent 的 RPC，还把 pendingRealign 白清掉。
+                            //   pendingRealign 不清 ⇒ 下一轮读到真实状态时照旧补（边沿不丢）。
+                            if (readable && pendingRealign && !ProfileGate.SwitchInProgress)
                             {
                                 pendingRealign = false;
                                 await ProfileGate.ReconcileAsync(
@@ -479,7 +587,7 @@ namespace ClashUWP.Frontend
                             //   （旧写法每轮盖一个新时间戳，快照永远在变，等于没有这个出口）。
                             //   停扫只放下提示位，文件原样留着当证物；判据一变会重新置脏，
                             //   会话边沿/切换/挂载那几轮也照扫，所以不会漏补。
-                            if (!pendingRealign && ProfileGate.OwedDirty &&
+                            if (readable && !pendingRealign && ProfileGate.OwedDirty &&
                                 ++owedTick >= 5 && !ProfileGate.SwitchInProgress)
                             {
                                 owedTick = 0;
@@ -494,24 +602,44 @@ namespace ClashUWP.Frontend
                                 owedAfterLastSweep = afterSweep;
                             }
 
-                            if (connectedSub.Length > 0
-                                && !ProfileGate.SwitchInProgress
-                                && !SubscriptionManager.IdEquals(connectedSub, _subActive.Id))
+                            // ★★【1.0.156 · P4】回填从"电平"改成"边沿 + 退避"。
+                            //   【旧形状】只要"隧道连着 X、账本记着 Y"就每 2 秒试一次；X 那侧
+                            //   正文缺失/写入被占时会一直失败 ⇒ 每 2 秒一条 Warn（而滚动日志的
+                            //   行格式是看门狗的机器契约），并反复撞同一段失败路径。
+                            //   【新形状】判据收进 <see cref="PollEdgePolicy.AdoptDue"/>：
+                            //     · 读不出 ⇒ 不试（P3 同一条：不知道就别动）；
+                            //     · 同一条 X 失败过 ⇒ 退避 2/5/10/30 分钟再试（Warn 一拍一次，不刷屏）；
+                            //     · X 变了（真边沿）⇒ 立刻试。
+                            //   成功后清掉退避账：下一次分叉从"立刻试"重新开始。
+                            long nowAdoptMono = Environment.TickCount64;
+                            if (PollEdgePolicy.AdoptDue(st.Phase, connectedSub, _subActive.Id,
+                                    ProfileGate.SwitchInProgress, adoptAttemptFor,
+                                    nowAdoptMono, adoptRetryAtMono))
                             {
                                 var adopt = await ProfileGate.AdoptSubscriptionAsync(connectedSub);
                                 if (adopt.Ok)
                                 {
+                                    adoptAttemptFor = "";
+                                    adoptRetryAtMono = 0;
+                                    adoptFailStreak = 0;
                                     _setActionHint(adopt.Message);
                                     await RefreshSubscriptionsAsync();
                                 }
                                 else
                                 {
-                                    RollingLog.Warn("profile-sub-adopt", adopt.Message);
+                                    adoptFailStreak++;
+                                    adoptAttemptFor = connectedSub;
+                                    adoptRetryAtMono = nowAdoptMono
+                                        + PollEdgePolicy.AdoptRetryDelayMs(adoptFailStreak);
+                                    RollingLog.Warn("profile-sub-adopt",
+                                        $"{adopt.Message}（同一订阅 {PollEdgePolicy.AdoptRetryDelayMs(adoptFailStreak) / 60000} 分钟内不再重试）");
                                 }
                             }
 
                             // 恢复也要出声一次：否则"只剩失败行"会被读成"到现在还瞎着"。
-                            if (lastPollError.Length > 0)
+                            // ★【1.0.141】必须排除"这一轮仍读不出"：否则同一个失败会在
+                            //   本轮先 Warn 再 Info「已恢复」并清账，下一轮再 Warn —— 日志自相矛盾。
+                            if (lastPollError.Length > 0 && status != ProfileGate.StatusUnreadable)
                             {
                                 RollingLog.Info("ui-poll", "轮询已恢复");
                                 lastPollError = "";
@@ -535,11 +663,24 @@ namespace ClashUWP.Frontend
                                 lastPollError = kind;
                             }
                         }
-                        try { await Task.Delay(3000, cts.Token); }
+                        // ★【1.0.141 · 状态通道】可见 2 秒 / 不可见 30 秒；
+                        //   恢复事件能把等待提前结束（恢复第一拍不许被残留的 30 秒拖住）。
+                        int delayMs = App.IsWindowVisible ? 2000 : 30_000;
+                        try
+                        {
+                            Task delay = Task.Delay(delayMs, cts.Token);
+                            Task resume = App.ArmResumeWait();
+                            await Task.WhenAny(delay, resume);
+                        }
                         catch { break; }
                     }
                 });
-                return () => cts.Cancel();
+                return () =>
+                {
+                    if (coreWindow != null)
+                        coreWindow.VisibilityChanged -= visHandler;
+                    cts.Cancel();
+                };
             }, Array.Empty<object>());
 
             // 选中的组若不在当前快照里（换订阅/组消失），回落到第一个。
@@ -587,6 +728,24 @@ namespace ClashUWP.Frontend
                             _setActionHint($"有 {owed0} 条 VPN 条目还欠着（这个应用不在连接期间改系统 VPN 条目，" +
                                            "断开后会自动补上）" +
                                            $"　内部判据：{sync0}");
+
+                        // ★【更新自愈】包版本变了 / 上次取消原因是 ServicingUpdate ⇒ 对账 profile、PBK，
+                        //   并真拨一条探测条目验证插件宿主能不能被平台拉起来；
+                        //   常规启动（如 ExecutionTimeExceeded）只做轻量体检，不跑完整链。
+                        //   失败信息如实给出，不把平台的 ServerConnection 翻成"连不上外层服务器"。
+                        try
+                        {
+                            string heal = await UpdateRecovery.EvaluateAsync();
+                            if (heal.Length > 0)
+                                _setActionHint(heal);
+                        }
+                        catch (Exception ex)
+                        {
+                            RollingLog.Warn("update-recovery",
+                                $"启动自愈异常：{ex.GetType().Name}: {ex.Message}");
+                            _setActionHint($"更新后自检没跑完（{ex.GetType().Name}）。" +
+                                           $"　内部判据：{ex.Message}");
+                        }
                     }
                     catch { /* 读不到就显示"不存在"，不让 UI 白屏 */ }
 
@@ -625,7 +784,7 @@ namespace ClashUWP.Frontend
                     try
                     {
                         await AppSettings.LoadAsync();
-                        _setSubAutoHours(AppSettings.SubAutoHours);
+                        _setSubAutoMinutes(AppSettings.SubAutoMinutes);
                         // ★【1.0.126】IPv6 档位同一次现读一起纠正：这次 LoadAsync 已经把
                         //   settings.txt 里的 ipv6 键读进 AppSettings.Ipv6Arm（区间与插件侧同一个常量），
                         //   这里只负责把它喂给按钮。同一次读喂两个按钮，界面上就不可能出现
@@ -646,7 +805,7 @@ namespace ClashUWP.Frontend
             {
                 PageProxy => ProxyPage(snap, activeGroup, actionHint, sortMode, setSortMode),
                 PageSubscription => SubscriptionPage(subInfo, subProfiles, subActive, subUrl,
-                                                    actionHint, subAutoHours, setSubAutoHours),
+                                                    actionHint, subAutoMinutes, setSubAutoMinutes),
                 PageSettings => SettingsPage(actionHint, logOpen, logText, kernelLog, snap,
                         material, setMaterial,
                         splitLines, splitNote, splitMsg, probeText, splitKind, splitIdentity, splitTarget,
@@ -775,6 +934,13 @@ namespace ClashUWP.Frontend
                                 () => ProfileGate.ConnectAsync(subActive.Id)))
                             .IsEnabled(subActive.Id.Length > 0),
                         Button("断开 VPN", () => _ = RunAsync(_setActionHint, "断开中…", ProfileGate.DisconnectAsync))),
+                    // ★【安装更新前置】只在"真的释放了包"时才退出：后端要么回 Ok（无会话 + 宿主已退出），
+                    //   要么把"为什么还不能退"原话贴在这行上 —— 不假装成功（否则下次更新照撞 0x80073D02）。
+                    TextBlock("准备安装更新时，如果安装程序提示「应用正在使用」，先点下面这个：" +
+                              "它会优雅断开 VPN（不删条目），并在确认没有活动会话、后台插件宿主已经退出后才关闭界面。")
+                        .Foreground(Theme.SecondaryText),
+                    HStack(8,
+                        Button("断开并完全退出（为顺利安装更新）", () => _ = QuitForUpdateAsync())),
                     subActive.Id.Length == 0
                         ? TextBlock("尚未设置生效订阅：先到「订阅」页拉取并启用一份，再连接")
                             .Foreground(Theme.SecondaryText)
@@ -791,9 +957,12 @@ namespace ClashUWP.Frontend
                     // ★【1.0.119】内核不可达时上面那一行<b>已经</b>被改成「读不到（内核不可达）」，
                     //   这一句是补它的原因与下一步，不是靠它来打补丁 ——
                     //   轮询里那条注释记着"为什么不保留上一行"（1.0.79/1.0.80 那个形状）。
-                    snap.Ok ? Empty()
-                        : TextBlock("连上内核后这一行恢复速率；重连后的第一拍会是「首次采样」，" +
-                                    "因为断开前的那次读数不能跨一段不可达窗口做差。")
+                    snap.Ok && snap.TrafficValid ? Empty()
+                        : TextBlock(snap.Ok
+                            ? "★ 内核在跑，但这一轮「连接/累计流量」端点（/connections）没答 —— " +
+                              "上面按「读不到」画，约 3 秒后自动重试。"
+                            : "连上内核后这一行恢复速率；重连后的第一拍会是「首次采样」，" +
+                              "因为断开前的那次读数不能跨一段不可达窗口做差。")
                             .Foreground(Theme.SecondaryText),
                     TextBlock("速率是相邻两次轮询（约 3 秒）之间的「平均」值，不是每秒瞬时；" +
                               "累计与内存来自内核原话（downloadTotal / uploadTotal / memory）。" +
@@ -832,7 +1001,11 @@ namespace ClashUWP.Frontend
                 //     这一档在拆隧道的那几十秒必然出现（回环端口开着但内核正在收尾，不回话），
                 //     原先它会落到"内核未运行"那句里 —— 主页那一行同一时刻也说"未连接"，
                 //     两句合起来就是一次谎报（实物见 Docs/66）。
-                snap.Ok ? Empty()
+                snap.Ok
+                    ? snap.GroupsValid ? Empty()
+                        : TextBlock("★ 内核在跑，但这一轮的代理组表（/proxies）端点没答 —— " +
+                                    "下面显示的是上一次成功读到的组；约 3 秒后自动重试，内核本身没有断开。")
+                            .Foreground(Theme.SecondaryText)
                     : snap.Error == NotPolledError
                         ? TextBlock("正在查询内核与本地配置…").Foreground(Theme.SecondaryText)
                         : snap.QueryTimedOut
@@ -885,8 +1058,8 @@ namespace ClashUWP.Frontend
                                          SubscriptionManager.ActiveInfo active,
                                          string subUrl,
                                          string actionHint,
-                                         int subAutoHours,
-                                         Action<int> setSubAutoHours) =>
+                                         int subAutoMinutes,
+                                         Action<int> setSubAutoMinutes) =>
             Page(
                 Section("当前生效", SubscriptionPanel(info, profiles, active)),
 
@@ -914,10 +1087,10 @@ namespace ClashUWP.Frontend
                 //   刚改完档位若显示上一次的 null，用户看到的是"开了但下次—"，
                 //   而这句恰恰是这一节里唯一能证明"它真的认了你这个档位"的东西。
                 Section("自动更新订阅",
-                    SubAutoPicker(subAutoHours, setSubAutoHours),
+                    SubAutoPicker(subAutoMinutes, setSubAutoMinutes),
                     TextBlock(SubscriptionAutoPolicy.StatusLine(
-                                  subAutoHours,
-                                  SubAutoNextDue(subAutoHours, profiles, active),
+                                  subAutoMinutes,
+                                  SubAutoNextDue(subAutoMinutes, profiles, active),
                                   SubscriptionAutoUpdater.FailStreak))
                         .Foreground(Theme.SecondaryText),
                     TextBlock($"最近一次检查：{SubscriptionAutoUpdater.LastNote}")
@@ -928,9 +1101,11 @@ namespace ClashUWP.Frontend
                               "（重载发不出去、或核心重载后失联）；" +
                               "内核明确拒收、会话状态读不出、或台上本来没连接 —— 这三种都绝不动隧道。" +
                               "系统 profile 那条路另有更里层的闸：会话期间不写存储、断开后自动补；" +
-                              "且只在本应用开着、没被挂起的时候检查 —— 没有后台任务，应用关了不会自己更新。")
+                              "应用开着且没被挂起时每 5 分钟判断一次；应用关着则由系统定时任务" +
+                              "按档位把进程拉起来跑一轮（间隔不小于 15 分钟，系统可能再压后 15 分钟；" +
+                              "省电模式或被后台应用限制时不跑）。")
                         .Foreground(Theme.SecondaryText),
-                    subAutoHours > SubscriptionAutoPolicy.Off
+                    subAutoMinutes > SubscriptionAutoPolicy.Off
                         ? TextBlock("★ 已开启：到点会重写生效配置并热重载内核。" +
                                     "订阅里换了节点、改了规则都会直接进到正在跑的隧道里（不断流），" +
                                     "没连的时候就在下一次连接生效。" +
@@ -1082,14 +1257,14 @@ namespace ClashUWP.Frontend
         ///   不另开时间戳文件 —— 口径必须和执行环那一支逐字相同，否则界面说的"下次"
         ///   和环真正动手的时刻是两件事（同 <see cref="SubscriptionAutoUpdater"/> 类注释的理由）。
         /// </summary>
-        private static DateTime? SubAutoNextDue(int hours,
+        private static DateTime? SubAutoNextDue(int minutes,
                                                 List<SubscriptionManager.Profile> profiles,
                                                 SubscriptionManager.ActiveInfo active)
         {
-            if (!SubscriptionAutoPolicy.IsOn(hours)) return null;
+            if (!SubscriptionAutoPolicy.IsOn(minutes)) return null;
             foreach (var p in profiles)
                 if (SubscriptionManager.IdEquals(p.Id, active.Id))   // ★【1.0.133.2】唯一判等口径，理由见 IdEquals 注释
-                    return SubscriptionAutoPolicy.NextDueAt(p.FetchedAt, hours,
+                    return SubscriptionAutoPolicy.NextDueAt(p.FetchedAt, minutes,
                                                             SubscriptionAutoUpdater.FailStreak);
             return null;   // 生效那份的文件不在清单里：没有"上次"，不猜一个下次
         }
@@ -1099,22 +1274,24 @@ namespace ClashUWP.Frontend
         ///
         /// 【为什么画整排而不是一个下拉】档位在白名单里，<b>画出来就是可选项全集</b>：
         ///   下拉/输入框会让用户写一个 1、7、1000 这种环不认的数，然后
-        ///   <c>NormalizeHours</c> 判成「关」—— 按钮亮着、实际不跑，正是最坏的那种谎。
+        ///   <c>NormalizeMinutes</c> 判成「关」—— 按钮亮着、实际不跑，正是最坏的那种谎。
         /// 【"关闭"必须排在第一个且永远画得出来】默认值必须是"什么都不改"那一档。
+        /// ★【1.0.156】新加 15 分钟档：标签统一由 <see cref="SubscriptionAutoPolicy.ShortLabel"/>
+        ///   生成（<c>15m</c>/<c>6h</c>），不在界面这里再手写一遍单位与取整。
         /// </summary>
         private Element SubAutoPicker(int current, Action<int> set)
         {
             var buttons = new List<Element>();
-            foreach (int h in SubscriptionAutoPolicy.IntervalHours)
+            foreach (int h in SubscriptionAutoPolicy.IntervalMinutes)
             {
-                int hours = h;   // 闭包捕获当前值：直接捕获循环变量在旧 C# 里会全部指向最后一档
+                int minutes = h;   // 闭包捕获当前值：直接捕获循环变量在旧 C# 里会全部指向最后一档
                 // ★【1.0.133】"哪一档是关闭"只认 <see cref="SubscriptionAutoPolicy.Off"/>：
                 //   按钮上的 "关闭" 字样是界面自己的短标签（状态行用的是
-                //   <see cref="SubscriptionAutoPolicy.Label"/> 那句"每 N 小时"），但<b>判据</b>
+                //   <see cref="SubscriptionAutoPolicy.Label"/> 那句"每 N 小时/每 N 分钟"），但<b>判据</b>
                 //   不能在这里再写一遍 0 —— 1.0.132 的教训就是这个 0 写在调用点上。
-                string label = hours == SubscriptionAutoPolicy.Off ? "关闭" : $"{hours}h";
-                buttons.Add(Button((current == hours ? "▶ " : "") + label,
-                    () => _ = SetSubAutoHoursAsync(hours, set)));
+                string label = SubscriptionAutoPolicy.ShortLabel(minutes);
+                buttons.Add(Button((current == minutes ? "▶ " : "") + label,
+                    () => _ = SetSubAutoMinutesAsync(minutes, set)));
             }
             return HStack(8, buttons.ToArray());
         }
@@ -1125,14 +1302,14 @@ namespace ClashUWP.Frontend
         /// 而不是让它停在用户刚点的那一档上 —— 点了没写成的按钮亮着，
         /// 比不亮危险得多（用户会以为已经开了）。
         /// </summary>
-        private async Task SetSubAutoHoursAsync(int hours, Action<int> set)
+        private async Task SetSubAutoMinutesAsync(int minutes, Action<int> set)
         {
-            int before = AppSettings.SubAutoHours;
+            int before = AppSettings.SubAutoMinutes;
             try
             {
-                await ProfileGate.SetSubscriptionAutoHoursAsync(hours);
-                set(AppSettings.SubAutoHours);
-                _setActionHint($"自动更新档位已设为 {SubscriptionAutoPolicy.Label(AppSettings.SubAutoHours)}" +
+                await ProfileGate.SetSubscriptionAutoMinutesAsync(minutes);
+                set(AppSettings.SubAutoMinutes);
+                _setActionHint($"自动更新档位已设为 {SubscriptionAutoPolicy.Label(AppSettings.SubAutoMinutes)}" +
                                "（连着 VPN 也照常更新，更新当前生效那一份）");
             }
             catch (Exception ex)
@@ -1242,7 +1419,7 @@ namespace ClashUWP.Frontend
 
         /// <summary>
         /// 改 IPv6 档位：落盘 + 改两份现值 + 改按钮，三步<b>必须都成</b>
-        ///   （口径同 <see cref="SetSubAutoHoursAsync"/>，失败回滚到原档位）。
+        ///   （口径同 <see cref="SetSubAutoMinutesAsync"/>，失败回滚到原档位）。
         /// ★ 不顺带重连：拆掉一条在跑的隧道不是设置项的权限，界面上说清"要断开再连"。
         /// </summary>
         private async Task SetIpv6ArmAsync(int arm, Action<int> set)
@@ -1383,9 +1560,17 @@ namespace ClashUWP.Frontend
                         ? "本轮没问到（查询超时，约 3 秒后自动重试）"
                         : $"未连接（{s.Error}）"));
 
+            // ★【1.0.156】"已连接"只承诺活性（/configs 答了话）——数据端点各自如实说，
+            //   不许把"/proxies 这一轮没答"画成"代理组 0 个"（那是把读不到读成没有）。
+            string groupsLine = s.GroupsValid
+                ? $"代理组 {s.Groups.Count} 个"
+                : "代理组：本轮端点没答（沿用上次结果）";
+            string connsLine = s.TrafficValid
+                ? $"活动连接 {s.Connections.Count} 条"
+                : "活动连接：本轮读不到";
             return VStack(
                 TextBlock($"内核：已连接　mode={s.Mode}　log-level={s.LogLevel}　网卡={s.InterfaceName}"),
-                TextBlock($"代理组 {s.Groups.Count} 个　活动连接 {s.Connections.Count} 条"));
+                TextBlock($"{groupsLine}　{connsLine}"));
         }
 
         /// <summary>组选择：横向排开，点一个换下面那份成员表。</summary>
@@ -1462,8 +1647,10 @@ namespace ClashUWP.Frontend
                 TextBlock($"{parent.Type}　现值 {nowShown}" +
                           $"　真节点 {parent.RealNodeCount} / 成员 {parent.Members.Count}")
                     .Foreground(Theme.SecondaryText),
-                s.Ok ? Button("测速", () => _ = HealthCheckAsync(parent.Name))
-                     : TextBlock("内核未运行：无法测速（测速不会为此发起 VPN 连接）")
+                s.Ok && s.GroupsValid ? Button("测速", () => _ = HealthCheckAsync(parent.Name))
+                     : TextBlock(s.Ok
+                         ? "本轮组表没答：先等它恢复再测速（下面显示的是上一次读到的组）"
+                         : "内核未运行：无法测速（测速不会为此发起 VPN 连接）")
                            .Foreground(Theme.SecondaryText)));
             if (!parent.IsUserSelectable)
                 items.Add(TextBlock(
@@ -1813,6 +2000,10 @@ namespace ClashUWP.Frontend
         private Element ConnectionList(KernelView.Snapshot s)
         {
             if (!s.Ok) return TextBlock("(内核未连接)");
+            // ★【1.0.156】内核在跑但这一轮 /connections 没答：空列表不是"没有连接"，
+            //   必须画成"读不到"（否则用户会把一个正在跑的内核当成断线）。
+            if (!s.TrafficValid)
+                return TextBlock("(内核在跑，但本轮连接数据读不到 —— 约 3 秒后自动重试)");
 
             var items = new List<Element>
             {
@@ -2212,6 +2403,27 @@ namespace ClashUWP.Frontend
             await RunAsync(_setKernelLog,
                 "正在抓取 12 秒内核日志…（期间不刷新这一块，等它自己回来）",
                 () => MihomoController.RunLogStreamAsync(12, snap.LogLevel));
+        }
+
+        /// <summary>
+        /// 「断开并完全退出」：后端只在"没有活动会话 + 宿主进程已确认退出"时回 Ok。
+        /// ★ 不 Ok 就<b>不退出</b>，把后端原话留在提示行；只有 Ok 才关界面。
+        /// </summary>
+        private async Task QuitForUpdateAsync()
+        {
+            _setActionHint("正在断开并确认释放…");
+            (bool ok, string report) = await ProfileGate.ReleaseForUpdateAsync();
+            if (!ok)
+            {
+                _setActionHint(report);
+                return;
+            }
+
+            RollingLog.Info("quit-for-update", $"确认可以退出：{report}");
+            _setActionHint(report + " 正在关闭界面…");
+            // 让最后一行先上屏，再退出（退出之后不会再有下一次渲染）。
+            await Task.Delay(800);
+            Windows.UI.Xaml.Application.Current?.Exit();
         }
 
         /// <summary>

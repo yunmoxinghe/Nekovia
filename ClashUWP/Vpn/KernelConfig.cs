@@ -87,7 +87,8 @@ namespace ClashUWP.Vpn
         /// </summary>
         internal static string Transform(string yaml, AppSplit? split, DnsConfig? dns,
                                          int ipv6Arm, string ipv6FakeRange,
-                                         out string splitNote, out string dnsNote)
+                                         out string splitNote, out string dnsNote,
+                                         string interfaceName = "")
         {
             splitNote = "未处理";
             dnsNote = "未处理";
@@ -113,7 +114,7 @@ namespace ClashUWP.Vpn
                 //   下面三个写手（顶层 / dns / tun）与覆盖那一路都只<b>读</b>这张表，
                 //   不再各自判断档位 —— 那正是 1.0.132/133/134 一路在收的"同一个决定写两遍"，
                 //   而 dns 侧写过三遍（块写法一段 if、行内一份 pin 列表、覆盖一路硬编码 if）。
-                AuthorityPlan plan = AuthorityPlan.Capture(ipv6Arm, ipv6FakeRange, dns);
+                AuthorityPlan plan = AuthorityPlan.Capture(ipv6Arm, ipv6FakeRange, dns, interfaceName);
 
                 // ★【1.0.39 · G7】顶层 ipv6 必须在 dns/tun 之前 —— mihomo 的
                 //   config.go:716 `parseIPV6(rawCfg)` 的注释原文就是 "must before DNS and Tun"，
@@ -511,6 +512,11 @@ namespace ClashUWP.Vpn
         /// </summary>
         private static string ApplyTopRows(List<string> lines, AuthorityPlan plan)
         {
+            // ★【Docs/96 · A 臂】这里从"改一格就 return"改成"逐格累加"：顶层现在有两行
+            //   （ipv6 与 interface-name），旧写法只会落地第一行 —— 第二行会被静默跳过，
+            //   而它正是"配置里没有这一格 ⇒ ApplyConfig 把出口清成空串"的修法。
+            //   只有一行生效时输出与旧实现逐字相同（拼出来的仍是那一句）。
+            var notes = new List<string>();
             foreach (AuthorityRow row in plan.Of(ConfigSection.Top))
             {
                 if (row.Action == RowAction.Never)
@@ -520,11 +526,15 @@ namespace ClashUWP.Vpn
                 {
                     string cur = ValueOf(lines[at]);
                     if (cur.Length == 0)
-                        return $"顶层 {row.Key} 是块写法（值为空）未强制，档位按订阅原文";
+                    {
+                        notes.Add($"顶层 {row.Key} 是块写法（值为空）未强制，档位按订阅原文");
+                        continue;
+                    }
                     if (RowSatisfied(row, cur))
                         continue;
                     lines[at] = row.Key + ": " + row.Value;
-                    return $"顶层 {row.Key}:{Shorten(cur)}→{row.Value}";
+                    notes.Add($"顶层 {row.Key}:{Shorten(cur)}→{row.Value}");
+                    continue;
                 }
 
                 // 插到"文件头注释 / 文档分隔符"之后，保持 YAML 可读且不破坏 ---。
@@ -538,9 +548,9 @@ namespace ClashUWP.Vpn
                         break;
                 }
                 lines.Insert(insert, row.Key + ": " + row.Value);
-                return $"顶层补 {row.Key}={row.Value}";
+                notes.Add($"顶层补 {row.Key}={row.Value}");
             }
-            return "";
+            return string.Join("；", notes);
         }
 
         /// <summary>

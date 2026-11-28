@@ -218,7 +218,7 @@ namespace ClashUWP.Backend
         ///   计数必须由 <c>finally</c> 归零 —— ②③ 里任何一处抛穿都不能把标记留成"永远在切"。
         /// </summary>
         internal static async Task<(bool Ok, string Message, bool Redialed)> SwitchSubscriptionAsync(
-            string targetSubId, Func<Task<(bool Ok, string Message)>> modifyStep)
+            string targetSubId, Func<VpnProfileSetup.SwitchSeat, Task<(bool Ok, string Message)>> modifyStep)
         {
             System.Threading.Interlocked.Increment(ref _switchInFlight);
             try
@@ -238,7 +238,9 @@ namespace ClashUWP.Backend
                     return (false, stop, false);
                 }
 
-                (bool modOk, string modMsg) = await modifyStep();
+                // ★【1.0.157 · P1】把 seat 交给修改段：TornDown 会在下面重拨，
+                //   修改段据此跳过"白等 10s"的前台热重载（判据见 SwitchReloadPolicy）。
+                (bool modOk, string modMsg) = await modifyStep(seat);
                 if (!modOk)
                 {
                     string stop = $"后修改未完成：{modMsg}";
@@ -276,13 +278,15 @@ namespace ClashUWP.Backend
         /// 所以前台只能<b>主动轮询</b>这份状态来反映系统驱动的连接/断开。
         /// 本方法就是那个轮询读数入口，由 MainComponent 的 3 秒循环调用。
         /// </summary>
-        internal static Task<string> StatusAsync() => VpnProfileSetup.OurStatusAsync();
+        // ★【1.0.141 · 状态通道】签名不变，内部转发到新通道：调用方（CLI / 哨兵）不用改。
+        internal static Task<string> StatusAsync() => StatusChannelRuntime.LegacyStatusAsync();
 
         /// <summary>
         /// 当前<b>已连接</b>的订阅 id（空串 = 没连着 / 连的是基础 profile）。
         /// 由 MainComponent 的 3 秒轮询调用：快速面板切了订阅，前台要能自己跟上。
         /// </summary>
-        internal static Task<string> ConnectedSubAsync() => VpnProfileSetup.ConnectedSubIdAsync();
+        // ★【1.0.141 · 状态通道】同上：一次平台枚举同时产出状态与订阅 id。
+        internal static Task<string> ConnectedSubAsync() => StatusChannelRuntime.LegacyConnectedSubAsync();
 
         /// <summary>
         /// ★【快速面板改造】同时处于 Connected 的我们的 profile 清单（≥2 条才有内容）。

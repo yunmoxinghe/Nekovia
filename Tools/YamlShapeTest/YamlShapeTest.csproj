@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
   <!--
     YAML 行式判据离线夹具（Docs/30 §3）。
     ★ 不是产品工程、不在解决方案里：dotnet run 即可。
@@ -13,7 +13,7 @@
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>YamlShapeTest</AssemblyName>
@@ -77,6 +77,25 @@
              这三条都是装机上会把"绿"读反的形状，而 KernelView.LoadAsync 要联网、夹具进不去，
              所以判据单独成一份 TrafficRate.cs（纯函数，产品与测试逐字同一份）。 -->
         <Compile Include="..\..\ClashUWP\Backend\TrafficRate.cs" Link="TrafficRate.cs" />
+        <!-- ★【1.0.141 · 状态通道】快照/修订号/错误分类是纯投影（平台读数 + 内核快照 + 时钟 + 序号
+             进，快照出，无 I/O）。"重复推送幂等 / 乱序丢弃 / 断连收敛 / 挂起恢复只认最后状态"
+             这四条在装机上要靠真实会话与真实挂起才复现，只能离线钉死。 -->
+        <Compile Include="..\..\ClashUWP\Backend\StatusChannel.cs" Link="StatusChannel.cs" />
+        <!-- ★【1.0.154】宿主判据：旧判据"args 里有 -ServerName 就算宿主"把 UI 也认成宿主，
+             后果是后台任务/定时激活/CleanExit 三处一起静默失效。判据必须用实测的两种
+             命令行形态钉死（UI=App.AppX…、宿主=VpnHost.AppX…）。 -->
+        <Compile Include="..\..\ClashUWP\Backend\HostArgs.cs" Link="HostArgs.cs" />
+        <!-- ★【1.0.155 · 会话证据】session-live.txt 的 pid 必须绑定写入者角色：
+             UI 写的证据不返回宿主 pid、插件写过后 UI 再写不覆盖、旧格式（无 Role）不可信、
+             插件退出后仍能读到它的 pid。这四条正是"断开并完全退出"的判据，
+             装机上非法覆盖只会表现为"用户被堵住"或"误放行"，所以离线钉死。 -->
+        <Compile Include="..\..\ClashUWP\Backend\SessionLiveRecord.cs" Link="SessionLiveRecord.cs" />
+        <!-- ★【2026-11-11 · Docs/91 §五 A】"为安装更新退出宿主"的一次性请求判据。
+             这条判据在装机上是<b>双向</b>会出事的形状：漏判 ⇒ 按钮永远回"宿主仍在运行"；
+             误判 ⇒ 宿主在用户没预期的时刻自我消失，甚至单入口形态下 UI 自杀在半路上。
+             要复现"平台只挂起不终止"得真装一次更新，不能拿它当回归手段 ⇒ 只能离线钉。
+             只依赖 SessionLiveRecord.Field（同一把键值尺子），link 得动。 -->
+        <Compile Include="..\..\ClashUWP\Backend\QuitRequestRecord.cs" Link="QuitRequestRecord.cs" />
         <!-- ★【1.0.119 · 代理页排序】"按延迟排"最容易犯的错是把未测的 -1 排到最前，
              以及把组/内置策略混进真节点的延迟序列（1.0.84 修过的那一类读反）。
              这两条只在装机"看着挺对"的时候才暴露，所以分档判据必须离线钉死。 -->
@@ -101,6 +120,10 @@
              这份判据在装机上读不回来（要先把探针停在 Connecting 那一秒掐住写入），只能离线钉。 -->
         <Compile Include="..\..\ClashUWP\Backend\SessionVocabulary.cs" Link="SessionVocabulary.cs" />
         <Compile Include="..\..\ClashUWP\Backend\ConfigApplyPolicy.cs" Link="ConfigApplyPolicy.cs" />
+        <!-- ★【1.0.156 · P3/P4】会话边沿与回填退避判据（纯函数）："读不出不产生边沿"
+             "同一 connectedSub 失败后按 2/5/10/30 分钟退避"两条在装机上都只表现为
+             "每 2 秒一声日志"，离线不钉住就只能等下一个用户中招。 -->
+        <Compile Include="..\..\ClashUWP\Backend\PollEdgePolicy.cs" Link="PollEdgePolicy.cs" />
         <!-- ★【1.0.91】MihomoController.DiagnoseKernelAsync 读内核配置路径要用 LocalStatePaths，
              这个类只依赖 Windows.Storage.ApplicationData，link 得动；
              DebugCommandLoop 依赖命令分发/RollingLog/VPN 会话整条链，link 不动，所以路径算法
@@ -113,5 +136,14 @@
              KernelView.Group/Member 同一套模型；它的行式解析（flow/块/注释/引号）必须与
              产品逐字同一份进夹具，否则"测试自己抄一份"重演。 -->
         <Compile Include="..\..\ClashUWP\Backend\Mihomo\ConfigNodeView.cs" Link="ConfigNodeView.cs" />
+        <!-- ★【1.0.157 · P1】"改完要不要在前台热重载"的判据必须与产品逐字同一份。
+             TornDown 会在修改段之后重拨，插件自己按新订阅加载；此时再等一次
+             10 s 的 PUT /configs 就是白等（实测 21 s 里那 10 s 的真身）。
+             这条判据写反不会断线，只会让切换慢回 21 s，装机上只能靠掐表看出来。 -->
+        <Compile Include="..\..\ClashUWP\Backend\SwitchReloadPolicy.cs" Link="SwitchReloadPolicy.cs" />
+        <!-- ★【1.0.157 · P3】连接列表的 UI 签名必须补上连接身份（Id/Network/Target/Chain）：
+             旧签名只比 Connections.Count，条数不变而内容变了就整页不重绘（界面停在旧连接）。
+             字节数刻意不进签名（每拍都在变 ⇒ 每拍整页重渲染），这一条也在离线钉住。 -->
+        <Compile Include="..\..\ClashUWP\Frontend\KernelSignature.cs" Link="KernelSignature.cs" />
     </ItemGroup>
 </Project>
