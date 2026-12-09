@@ -27,123 +27,123 @@
         <!-- ★【1.0.134 · 扫描器单一来源】行内流式的"引号与嵌套括号感知"扫描只有一份实现，
              KernelConfig（写侧）与 ConfigNodeView（读侧）都指向它。它必须进夹具：
              否则这里测的是产品没用的那份，行内改写与界面读取的分歧恰好测不出来。 -->
-        <Compile Include="..\..\ClashUWP\Vpn\YamlFlowScan.cs" Link="YamlFlowScan.cs" />
-        <Compile Include="..\..\ClashUWP\Vpn\KernelConfig.cs" Link="KernelConfig.cs" />
+        <Compile Include="..\..\Nekovia\Vpn\YamlFlowScan.cs" Link="YamlFlowScan.cs" />
+        <Compile Include="..\..\Nekovia\Vpn\KernelConfig.cs" Link="KernelConfig.cs" />
         <!-- ★【1.0.135 · 控制面权威键表】ConfigAuthority 是 KernelConfig 的三个写手唯一的决策来源
              （"这一档该不该写这一格、写什么值、用户的话算不算"只在这里定义一次）。
              它必须跟着 link 进来：漏一份就是夹具编译不过（1.0.93 的 SettingsParse 咬过一次），
              而"补一份副本进夹具"更是本批要消灭的那种第二个来源。 -->
-        <Compile Include="..\..\ClashUWP\Vpn\ConfigAuthority.cs" Link="ConfigAuthority.cs" />
-        <Compile Include="..\..\ClashUWP\Vpn\AppSplit.cs" Link="AppSplit.cs" />
+        <Compile Include="..\..\Nekovia\Vpn\ConfigAuthority.cs" Link="ConfigAuthority.cs" />
+        <Compile Include="..\..\Nekovia\Vpn\AppSplit.cs" Link="AppSplit.cs" />
         <!-- ★【1.0.138.6 · G9 判读】探针本体要扫真进程 + P/Invoke，夹具进不去；
              但"什么读数算有戏、什么读数必须明说静默不命中"这一句是会被界面/日志/Docs
              当结论读的，必须能用假读数钉死 —— 所以判据单独成一份纯函数并 link 进来。 -->
-        <Compile Include="..\..\ClashUWP\Vpn\ProcessLookupVerdict.cs" Link="ProcessLookupVerdict.cs" />
-        <Compile Include="..\..\ClashUWP\Vpn\DnsConfig.cs" Link="DnsConfig.cs" />
-        <Compile Include="..\..\ClashUWP\Vpn\LocalSettings.cs" Link="LocalSettings.cs" />
-        <Compile Include="..\..\ClashUWP\Vpn\SessionWatchdogPolicy.cs" Link="SessionWatchdogPolicy.cs" />
+        <Compile Include="..\..\Nekovia\Vpn\ProcessLookupVerdict.cs" Link="ProcessLookupVerdict.cs" />
+        <Compile Include="..\..\Nekovia\Vpn\DnsConfig.cs" Link="DnsConfig.cs" />
+        <Compile Include="..\..\Nekovia\Vpn\LocalSettings.cs" Link="LocalSettings.cs" />
+        <Compile Include="..\..\Nekovia\Vpn\SessionWatchdogPolicy.cs" Link="SessionWatchdogPolicy.cs" />
         <!-- ★【1.0.119 · G6 P3】绑定网卡体检的判据（纯数据进、结论出）：
              NetworkFollow 自己碰 WinRT 事件与桥，link 不动，所以判据单独成一份 AdapterHealth.cs。 -->
-        <Compile Include="..\..\ClashUWP\Vpn\AdapterHealth.cs" Link="AdapterHealth.cs" />
+        <Compile Include="..\..\Nekovia\Vpn\AdapterHealth.cs" Link="AdapterHealth.cs" />
         <!-- ★【1.0.119 · G7】路由表四桶的分配判据。BuildRoutes 自己造的是 VpnRouteAssignment
              （平台对象，离线拿不到），但"哪些 CIDR 进哪个桶、什么被剔掉"整段是纯计算，
              搬进 RouteInclusion.cs 才能钉：v6 排除路由缺失、v6 段塞进 v4 桶这两条
              都只在 ipv6≥1 时才咬人，而这台机器没有 v6 网络，装机永远读不回来。 -->
-        <Compile Include="..\..\ClashUWP\Vpn\RouteInclusion.cs" Link="RouteInclusion.cs" />
+        <Compile Include="..\..\Nekovia\Vpn\RouteInclusion.cs" Link="RouteInclusion.cs" />
         <!-- ★【1.0.138 · Docs/76 补用批】traffic filter 的文本判据（kind:值、六位范围、claims）
              与接口标识（VpnInterfaceId 的 8 字节）都是"文本进、结构出"的纯函数：
              平台对象 VpnTrafficFilter / VpnInterfaceId 离线拿不到，装配侧只做搬运，
              所以能钉住的只有这两份；装错 filter 的方向是"整机旁路/节点宿主不可达"。
              ForegroundActivation 是插件与前台两端的字面量，它要对着清单断言，必须进夹具。 -->
-        <Compile Include="..\..\ClashUWP\Vpn\VpnFilterSpec.cs" Link="VpnFilterSpec.cs" />
-        <Compile Include="..\..\ClashUWP\Vpn\InterfaceIdSpec.cs" Link="InterfaceIdSpec.cs" />
-        <Compile Include="..\..\ClashUWP\Vpn\ForegroundActivation.cs" Link="ForegroundActivation.cs" />
+        <Compile Include="..\..\Nekovia\Vpn\VpnFilterSpec.cs" Link="VpnFilterSpec.cs" />
+        <Compile Include="..\..\Nekovia\Vpn\InterfaceIdSpec.cs" Link="InterfaceIdSpec.cs" />
+        <Compile Include="..\..\Nekovia\Vpn\ForegroundActivation.cs" Link="ForegroundActivation.cs" />
         <!-- ★【1.0.138 · Docs/76 §五】数据面版本闸。它的"问平台"被刻意做成可注入的委托，
              就是为了这一条：缺哪些成员 / 探针抛了怎么办 / 结论怎么出声，全部离线可断言。
              真实探针经 Stubs.cs 的 ApiInformation 桩编译（恒 false，夹具不依赖它的答案）。 -->
-        <Compile Include="..\..\ClashUWP\Vpn\PlatformCapability.cs" Link="PlatformCapability.cs" />
+        <Compile Include="..\..\Nekovia\Vpn\PlatformCapability.cs" Link="PlatformCapability.cs" />
         <!-- ★【1.0.93 · Docs/48 §四】设置解析收成一份实现后，LocalSettings.cs 直接引用 SettingsParse，
              这个 link 必须跟着补上 —— 否则夹具编译不过（补它的这一刻正是它咬过一次的样子）。 -->
-        <Compile Include="..\..\ClashUWP\Vpn\SettingsParse.cs" Link="SettingsParse.cs" />
-        <Compile Include="..\..\ClashUWP\Vpn\VpnPluginConfig.cs" Link="VpnPluginConfig.cs" />
-        <Compile Include="..\..\ClashUWP\Backend\SubscriptionShape.cs" Link="SubscriptionShape.cs" />
-        <Compile Include="..\..\ClashUWP\Backend\SelectionStore.cs" Link="SelectionStore.cs" />
+        <Compile Include="..\..\Nekovia\Vpn\SettingsParse.cs" Link="SettingsParse.cs" />
+        <Compile Include="..\..\Nekovia\Vpn\VpnPluginConfig.cs" Link="VpnPluginConfig.cs" />
+        <Compile Include="..\..\Nekovia\Backend\SubscriptionShape.cs" Link="SubscriptionShape.cs" />
+        <Compile Include="..\..\Nekovia\Backend\SelectionStore.cs" Link="SelectionStore.cs" />
         <!-- ★【1.0.119 · 台账回放判据】SelectionReplayPolicy 要吃 KernelView.Group/Member 与
              SelectionStore.EncodeLine 这两份现成的口径，所以它自己必须进夹具（产品与测试
              逐字同一份）；它只依赖 KernelView/MihomoController 的<b>类型</b>，不做 IO、不碰网络。 -->
-        <Compile Include="..\..\ClashUWP\Backend\SelectionReplayPolicy.cs" Link="SelectionReplayPolicy.cs" />
+        <Compile Include="..\..\Nekovia\Backend\SelectionReplayPolicy.cs" Link="SelectionReplayPolicy.cs" />
         <!-- ★【1.0.119 · 实时流量】"累计字节 → 速率"的差分判据：计数器被清零/内核重启时
              绝不能取绝对值（会把一次重启读成一次突发），首个样本与间隔非正也不能报 0。
              这三条都是装机上会把"绿"读反的形状，而 KernelView.LoadAsync 要联网、夹具进不去，
              所以判据单独成一份 TrafficRate.cs（纯函数，产品与测试逐字同一份）。 -->
-        <Compile Include="..\..\ClashUWP\Backend\TrafficRate.cs" Link="TrafficRate.cs" />
+        <Compile Include="..\..\Nekovia\Backend\TrafficRate.cs" Link="TrafficRate.cs" />
         <!-- ★【1.0.141 · 状态通道】快照/修订号/错误分类是纯投影（平台读数 + 内核快照 + 时钟 + 序号
              进，快照出，无 I/O）。"重复推送幂等 / 乱序丢弃 / 断连收敛 / 挂起恢复只认最后状态"
              这四条在装机上要靠真实会话与真实挂起才复现，只能离线钉死。 -->
-        <Compile Include="..\..\ClashUWP\Backend\StatusChannel.cs" Link="StatusChannel.cs" />
+        <Compile Include="..\..\Nekovia\Backend\StatusChannel.cs" Link="StatusChannel.cs" />
         <!-- ★【1.0.154】宿主判据：旧判据"args 里有 -ServerName 就算宿主"把 UI 也认成宿主，
              后果是后台任务/定时激活/CleanExit 三处一起静默失效。判据必须用实测的两种
              命令行形态钉死（UI=App.AppX…、宿主=VpnHost.AppX…）。 -->
-        <Compile Include="..\..\ClashUWP\Backend\HostArgs.cs" Link="HostArgs.cs" />
+        <Compile Include="..\..\Nekovia\Backend\HostArgs.cs" Link="HostArgs.cs" />
         <!-- ★【1.0.155 · 会话证据】session-live.txt 的 pid 必须绑定写入者角色：
              UI 写的证据不返回宿主 pid、插件写过后 UI 再写不覆盖、旧格式（无 Role）不可信、
              插件退出后仍能读到它的 pid。这四条正是"断开并完全退出"的判据，
              装机上非法覆盖只会表现为"用户被堵住"或"误放行"，所以离线钉死。 -->
-        <Compile Include="..\..\ClashUWP\Backend\SessionLiveRecord.cs" Link="SessionLiveRecord.cs" />
+        <Compile Include="..\..\Nekovia\Backend\SessionLiveRecord.cs" Link="SessionLiveRecord.cs" />
         <!-- ★【2026-11-11 · Docs/91 §五 A】"为安装更新退出宿主"的一次性请求判据。
              这条判据在装机上是<b>双向</b>会出事的形状：漏判 ⇒ 按钮永远回"宿主仍在运行"；
              误判 ⇒ 宿主在用户没预期的时刻自我消失，甚至单入口形态下 UI 自杀在半路上。
              要复现"平台只挂起不终止"得真装一次更新，不能拿它当回归手段 ⇒ 只能离线钉。
              只依赖 SessionLiveRecord.Field（同一把键值尺子），link 得动。 -->
-        <Compile Include="..\..\ClashUWP\Backend\QuitRequestRecord.cs" Link="QuitRequestRecord.cs" />
+        <Compile Include="..\..\Nekovia\Backend\QuitRequestRecord.cs" Link="QuitRequestRecord.cs" />
         <!-- ★【1.0.119 · 代理页排序】"按延迟排"最容易犯的错是把未测的 -1 排到最前，
              以及把组/内置策略混进真节点的延迟序列（1.0.84 修过的那一类读反）。
              这两条只在装机"看着挺对"的时候才暴露，所以分档判据必须离线钉死。 -->
-        <Compile Include="..\..\ClashUWP\Backend\NodeSort.cs" Link="NodeSort.cs" />
+        <Compile Include="..\..\Nekovia\Backend\NodeSort.cs" Link="NodeSort.cs" />
         <!-- ★【1.0.119 · 订阅定时自动更新】"这一次该不该动手"的判据。会话中不动手、
              认不出的档位一律当关、失败必须退避 —— 三条都是"装机看不出、出事才知道"的形状。 -->
-        <Compile Include="..\..\ClashUWP\Backend\SubscriptionAutoPolicy.cs" Link="SubscriptionAutoPolicy.cs" />
-        <!-- ★【1.0.122 · 通知点击落点】clashuwp://open 与 clashuwp://disconnect?n= 这两条
+        <Compile Include="..\..\Nekovia\Backend\SubscriptionAutoPolicy.cs" Link="SubscriptionAutoPolicy.cs" />
+        <!-- ★【1.0.122 · 通知点击落点】nekovia://open 与 nekovia://disconnect?n= 这两条
              动作的识别判据。它是"点击通知唤起的是不是前台"的唯一可离线证据：
              分流若写错，通知点击会被 TryParse 当成"不认识的协议"整条吞掉，
              而装机上只会看到"点了没反应"，看不出是路由没分还是窗口没起。 -->
-        <Compile Include="..\..\ClashUWP\Backend\SubscriptionProtocol.cs" Link="SubscriptionProtocol.cs" />
+        <Compile Include="..\..\Nekovia\Backend\SubscriptionProtocol.cs" Link="SubscriptionProtocol.cs" />
         <!-- ★【1.0.123 · 更新生效阶梯】"这一版正文落盘之后怎么真的生效"的判据。
              这一条<b>必须</b>离线钉：它的输出决定要不要动整机网络（自动断开重拨一次），
              而"该动的支没动、不该动的支动了"在装机上都只表现为一句话文案，
              要复现"会话活着而内核不可达"得先把隧道搞成半死状态 —— 那是不能拿用户的网络试的形状。
              SessionPresence.cs 单独成文件就是为了这里：读它的实现（VpnProfileSetup）带 WinRT，link 不动。 -->
-        <Compile Include="..\..\ClashUWP\Backend\SessionPresence.cs" Link="SessionPresence.cs" />
+        <Compile Include="..\..\Nekovia\Backend\SessionPresence.cs" Link="SessionPresence.cs" />
         <!-- ★【1.0.140 · Docs/82 §三.2】"台上有没有会话"的唯一词表。它单独成一份 WinRT-free 文件
              就是为了这一处：旧写法把同一句话抄在六处循环里，其中五处按名字跳过探测条目，
              于是"探针自己拨起来的会话"对写入闸隐形 = 官方背书的僵尸条目诞生条件。
              这份判据在装机上读不回来（要先把探针停在 Connecting 那一秒掐住写入），只能离线钉。 -->
-        <Compile Include="..\..\ClashUWP\Backend\SessionVocabulary.cs" Link="SessionVocabulary.cs" />
-        <Compile Include="..\..\ClashUWP\Backend\ConfigApplyPolicy.cs" Link="ConfigApplyPolicy.cs" />
+        <Compile Include="..\..\Nekovia\Backend\SessionVocabulary.cs" Link="SessionVocabulary.cs" />
+        <Compile Include="..\..\Nekovia\Backend\ConfigApplyPolicy.cs" Link="ConfigApplyPolicy.cs" />
         <!-- ★【1.0.156 · P3/P4】会话边沿与回填退避判据（纯函数）："读不出不产生边沿"
              "同一 connectedSub 失败后按 2/5/10/30 分钟退避"两条在装机上都只表现为
              "每 2 秒一声日志"，离线不钉住就只能等下一个用户中招。 -->
-        <Compile Include="..\..\ClashUWP\Backend\PollEdgePolicy.cs" Link="PollEdgePolicy.cs" />
+        <Compile Include="..\..\Nekovia\Backend\PollEdgePolicy.cs" Link="PollEdgePolicy.cs" />
         <!-- ★【1.0.91】MihomoController.DiagnoseKernelAsync 读内核配置路径要用 LocalStatePaths，
              这个类只依赖 Windows.Storage.ApplicationData，link 得动；
              DebugCommandLoop 依赖命令分发/RollingLog/VPN 会话整条链，link 不动，所以路径算法
              从那边搬进了这里（详见 LocalStatePaths.cs 的类注释）。 -->
-        <Compile Include="..\..\ClashUWP\Backend\LocalStatePaths.cs" Link="LocalStatePaths.cs" />
-        <Compile Include="..\..\ClashUWP\Backend\Mihomo\MihomoController.cs" Link="MihomoController.cs" />
-        <Compile Include="..\..\ClashUWP\Backend\Mihomo\KernelView.cs" Link="KernelView.cs" />
-        <Compile Include="..\..\ClashUWP\Backend\Mihomo\SubscriptionView.cs" Link="SubscriptionView.cs" />
+        <Compile Include="..\..\Nekovia\Backend\LocalStatePaths.cs" Link="LocalStatePaths.cs" />
+        <Compile Include="..\..\Nekovia\Backend\Mihomo\MihomoController.cs" Link="MihomoController.cs" />
+        <Compile Include="..\..\Nekovia\Backend\Mihomo\KernelView.cs" Link="KernelView.cs" />
+        <Compile Include="..\..\Nekovia\Backend\Mihomo\SubscriptionView.cs" Link="SubscriptionView.cs" />
         <!-- ★【1.0.118 · 配置视图】ConfigNodeView 复用 SubscriptionView 的段/列判据并产出
              KernelView.Group/Member 同一套模型；它的行式解析（flow/块/注释/引号）必须与
              产品逐字同一份进夹具，否则"测试自己抄一份"重演。 -->
-        <Compile Include="..\..\ClashUWP\Backend\Mihomo\ConfigNodeView.cs" Link="ConfigNodeView.cs" />
+        <Compile Include="..\..\Nekovia\Backend\Mihomo\ConfigNodeView.cs" Link="ConfigNodeView.cs" />
         <!-- ★【1.0.157 · P1】"改完要不要在前台热重载"的判据必须与产品逐字同一份。
              TornDown 会在修改段之后重拨，插件自己按新订阅加载；此时再等一次
              10 s 的 PUT /configs 就是白等（实测 21 s 里那 10 s 的真身）。
              这条判据写反不会断线，只会让切换慢回 21 s，装机上只能靠掐表看出来。 -->
-        <Compile Include="..\..\ClashUWP\Backend\SwitchReloadPolicy.cs" Link="SwitchReloadPolicy.cs" />
+        <Compile Include="..\..\Nekovia\Backend\SwitchReloadPolicy.cs" Link="SwitchReloadPolicy.cs" />
         <!-- ★【1.0.157 · P3】连接列表的 UI 签名必须补上连接身份（Id/Network/Target/Chain）：
              旧签名只比 Connections.Count，条数不变而内容变了就整页不重绘（界面停在旧连接）。
              字节数刻意不进签名（每拍都在变 ⇒ 每拍整页重渲染），这一条也在离线钉住。 -->
-        <Compile Include="..\..\ClashUWP\Frontend\KernelSignature.cs" Link="KernelSignature.cs" />
+        <Compile Include="..\..\Nekovia\Frontend\KernelSignature.cs" Link="KernelSignature.cs" />
     </ItemGroup>
 </Project>

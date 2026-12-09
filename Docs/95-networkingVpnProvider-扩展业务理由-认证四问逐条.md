@@ -4,6 +4,9 @@
 > 需要**更详细的解释**，并明确列出了四问：业务必要性 / 范围与访问权限 / 保障措施 / 保证。
 > 本篇就是这四问的成稿：**英文可直接粘 Partner Center**，另有紧凑版与邮件回信 cover。
 > 建文时间：2026-11-20。对应产品 `9NV6BMCQ21G1` / 包身份 `8B8CC4F4.ClashUWP`。
+> ★【2026-12-09 命名订正】产品名统一为 **Nekovia**；`ClashUWP` 只作为
+> **Partner Center 预留的包身份**（`8B8CC4F4.ClashUWP`，见 `Nekovia/Package.StoreAssociation.xml`）
+> 与历史文档里的当时名称存在。产品名与包身份是两件事，包身份不随改名变动（改则上传被退，Docs/90 §一）。
 
 ---
 
@@ -37,9 +40,9 @@
 ```
 networkingVpnProvider - expanded business justification
 
-Product: ClashUWP (Store ID 9NV6BMCQ21G1; package identity 8B8CC4F4.ClashUWP).
+Product: Nekovia (Store ID 9NV6BMCQ21G1; Store-reserved package identity 8B8CC4F4.ClashUWP).
 
-ClashUWP is a VPN client for Windows, shipped as an MSIX package. It has no servers, no nodes, no
+Nekovia is a VPN client for Windows, shipped as an MSIX package. It has no servers, no nodes, no
 accounts and no bundled subscription: the user supplies a subscription (a configuration from a service
 they already pay for, or from a server they run themselves), and the app connects the device to the
 endpoints that subscription names. The tunnel is implemented as a Windows VPN plug-in because the
@@ -80,7 +83,7 @@ platform, appears as a normal VPN profile in Windows Settings, and can be stoppe
 application running.
 
 Consequence: without networkingVpnProvider this product has no implementation. Denying the capability
-does not produce a narrower version of ClashUWP; it produces no ClashUWP.
+does not produce a narrower version of Nekovia; it produces no Nekovia.
 
 2. Scope and access: how and when the capability is used, and how access is confined to the required
 functionality
@@ -176,7 +179,7 @@ writes are limited to profiles the app owns.
 
 4. Assurance: the capability is used only for the stated purpose
 
-ClashUWP will use networkingVpnProvider only to create, run and tear down a tunnel that the user started,
+Nekovia will use networkingVpnProvider only to create, run and tear down a tunnel that the user started,
 to endpoints the user supplied. We will not use it to route traffic through infrastructure we operate (we
 operate none), to monetize, sell or share traffic or metadata, to inject or modify content, to create
 sessions the user did not ask for, or for analytics of any kind. The tunnel's scope stays the device's
@@ -189,8 +192,8 @@ server-side store. What the app writes stays in its package's LocalState and is 
 If our use of the capability changes materially - a relay we operate, a different capture scope, or an
 automatic or background session - we will submit a new justification before shipping that change.
 
-The claims above can be checked. Source: https://github.com/yunmoxinghe/ClashUWP
-Privacy policy: https://github.com/yunmoxinghe/ClashUWP/blob/main/Docs/PrivacyPolicy.md
+The claims above can be checked. Source: https://github.com/yunmoxinghe/Nekovia
+Privacy policy: https://github.com/yunmoxinghe/Nekovia/blob/main/Docs/PrivacyPolicy.md
 Support contact: yunmoxinghe@outlook.com
 
 We are requesting this capability for this product only.
@@ -240,7 +243,7 @@ Pledge: user-supplied endpoints only; no dev servers, monetization, interception
 ### 上一版紧凑版（已被 500 字符上限废掉，仅留档）
 
 ```
-ClashUWP is a VPN client for Windows. It ships no servers or nodes; the user supplies a subscription
+Nekovia is a VPN client for Windows. It ships no servers or nodes; the user supplies a subscription
 and the app tunnels the device to the endpoints it names. The protocols involved (Shadowsocks, VMess/
 VLESS, Trojan, Hysteria) are not implemented by Windows.
 
@@ -273,8 +276,8 @@ Assurance
 Used only for user-initiated tunnels to user-supplied endpoints. No infrastructure we operate, no monetization
 or sharing of traffic or metadata, no automatic sessions, no use for analytics. Writes are limited to our own
 profiles; data stays in the package's LocalState and is removed on uninstall. If our use changes materially we
-will resubmit. Source: https://github.com/yunmoxinghe/ClashUWP - Privacy policy:
-https://github.com/yunmoxinghe/ClashUWP/blob/main/Docs/PrivacyPolicy.md - Contact: yunmoxinghe@outlook.com
+will resubmit. Source: https://github.com/yunmoxinghe/Nekovia - Privacy policy:
+https://github.com/yunmoxinghe/Nekovia/blob/main/Docs/PrivacyPolicy.md - Contact: yunmoxinghe@outlook.com
 ```
 
 ---
@@ -300,24 +303,24 @@ Happy to answer any follow-up on the four sections.
 
 | 正文里的说法 | 仓内出处（现读） |
 | --- | --- |
-| 清单只有四条能力，无 `runFullTrust` / 无启动任务 | `ClashUWP/Package.appxmanifest:282-303`（`Capabilities` 只有三条普通 + 一条 `rescap`，全文无 `startupTask`） |
-| 插件实现 `IVpnPlugIn`，`StartWithTrafficFilter` 的参数面 | `ClashUWP/Vpn/ClashVpnPlugin.cs:633`（`Connect`）、`:1147-1158`（`StartWithTrafficFilter` 九参） |
+| 清单只有四条能力，无 `runFullTrust` / 无启动任务 | `Nekovia/Package.appxmanifest` 的 `<Capabilities>` 段（只有三条普通 + 一条 `rescap:networkingVpnProvider`；全文无 `runFullTrust`、无 `startupTask`） |
+| 插件实现 `IVpnPlugIn`，`StartWithTrafficFilter` 的参数面 | `Nekovia/Vpn/ClashVpnPlugin.cs:633`（`Connect`）、`:1147-1158`（`StartWithTrafficFilter` 九参） |
 | 默认不分应用分流时不装 traffic filter（`null` = 全部进隧道） | 同上 `:1107-1119`、`:1125`、`:1158` |
-| `AlwaysOn = false` | `ClashUWP/Backend/VpnProfileSetup.cs:265-266` |
-| 建 profile 与连接是两个独立用户动作 | `ClashUWP/Frontend/MainComponent.cs:919`（「建/重建 profile」按钮）、`ClashUWP/Backend/VpnSession.cs:23-27` |
-| 找不到 profile 时**不自动建**，只提示重建 | `ClashUWP/Backend/VpnProfileSetup.cs:613` |
-| 应用触发位缺省关 | `ClashUWP/Vpn/LocalSettings.cs:996-997`（`DefaultProfileAppTriggers = false`） |
-| 定时刷新只抓订阅、不拨号 | `ClashUWP/Backend/BackgroundRefresh.cs`、`SubscriptionAutoUpdater.cs:21` |
+| `AlwaysOn = false` | `Nekovia/Backend/VpnProfileSetup.cs:265-266` |
+| 建 profile 与连接是两个独立用户动作 | `Nekovia/Frontend/MainComponent.cs:919`（「建/重建 profile」按钮）、`Nekovia/Backend/VpnSession.cs:23-27` |
+| 找不到 profile 时**不自动建**，只提示重建 | `Nekovia/Backend/VpnProfileSetup.cs:613` |
+| 应用触发位缺省关 | `Nekovia/Vpn/LocalSettings.cs:996-997`（`DefaultProfileAppTriggers = false`） |
+| 定时刷新只抓订阅、不拨号 | `Nekovia/Backend/BackgroundRefresh.cs`、`SubscriptionAutoUpdater.cs:21` |
 | 单会话；新连接先收尾旧 channel | `ClashVpnPlugin.cs:733-761` |
 | 失败在建连阶段中止（配置非法 / 数据面 API 缺席） | `ClashVpnPlugin.cs:676-702`、`:779-786` |
-| 看门狗阈值：连续 2 轮失败、非本次发起的重拨 >1 | `ClashUWP/Vpn/SessionWatchdogPolicy.cs:13-15` |
-| 收尾顺序：先断开、等到非 Connected（连续两轮）再删 | `ClashUWP/Vpn/GracefulTeardown.cs:42-51` |
+| 看门狗阈值：连续 2 轮失败、非本次发起的重拨 >1 | `Nekovia/Vpn/SessionWatchdogPolicy.cs:13-15` |
+| 收尾顺序：先断开、等到非 Connected（连续两轮）再删 | `Nekovia/Vpn/GracefulTeardown.cs:42-51` |
 | 收尾后只读残留自检 | 同上 `:49-50` |
 | 曾经的「删 profile 时平台仍 CONN=1 ⇒ NRPT/幽灵路由 ⇒ 整机断网」 | 同上 `:16-26`（Docs/08 §10.10 的实机事故） |
-| 应用分流名单 ≤100 条、去向只收 `DIRECT`/`REJECT`、非法行出声 | `ClashUWP/Vpn/AppSplit.cs:105`、`:114`、`:163-168` |
+| 应用分流名单 ≤100 条、去向只收 `DIRECT`/`REJECT`、非法行出声 | `Nekovia/Vpn/AppSplit.cs:105`、`:114`、`:163-168` |
 | 内核 REST 只绑 `127.0.0.1` | `Docs/PrivacyPolicy.md` 第三节末（与 `MihomoController` 一致） |
 | 零遥测、无开发者服务器、日志只在本机 | `Docs/PrivacyPolicy.md` 第一、二、三节 |
-| 更新后自检会短暂拨一条 `ClashUWP-Hostcheck`（只含 `203.0.113.0/24`，无用户流量） | `ClashUWP/Backend/VpnProfileSetup.cs:2361-2425` |
+| 更新后自检会短暂拨一条 `Nekovia-Hostcheck`（只含 `203.0.113.0/24`，无用户流量） | `Nekovia/Backend/VpnProfileSetup.cs:2361-2425` |
 
 ---
 
@@ -329,7 +332,7 @@ Happy to answer any follow-up on the four sections.
 2. **明说"不宣称 kill switch"** —— 建议**保留**。
    这一条是第 3 问（防用户伤害）里最容易加分的诚实项：隧道被拆除后设备回到正常联网，
    我们承诺的是"这个切换必须可见、必须被报告"，绝不装作还连着。
-3. **更新后自检那句（`ClashUWP-Hostcheck`）** —— 建议**保留**。
+3. **更新后自检那句（`Nekovia-Hostcheck`）** —— 建议**保留**。
    `UpdateRecovery` 在包更新后确实会拨一条只含文档网段的探测条目（见 §五末行）。
    正文若不写它，就不能说"任何情况下都不会自动拨号"；写了它，第 2 问的"何时使用"才是完整答案，
    而且这条自检不承载用户流量、拨完即删，是加分不是减分。

@@ -1,5 +1,5 @@
 ﻿<#
-ClashUWP 现场取证（只读）—— 1.0.71 / G6 / G7 / DNS 可配
+Nekovia 现场取证（只读）—— 1.0.71 / G6 / G7 / DNS 可配
 
 只读脚本：不安装、不连接、不断开、不改任何网络或系统设置。
 它只做四件事：读包与 LocalState、读 VPN/NRPT/路由/接口、读日志快照、
@@ -7,7 +7,7 @@ ClashUWP 现场取证（只读）—— 1.0.71 / G6 / G7 / DNS 可配
 
 用法：
   powershell -NoProfile -ExecutionPolicy Bypass -File Tools\TestScripts\collect-evidence.ps1
-  powershell -NoProfile -ExecutionPolicy Bypass -File Tools\TestScripts\collect-evidence.ps1 -OutFile C:\temp\clashuwp.txt
+  powershell -NoProfile -ExecutionPolicy Bypass -File Tools\TestScripts\collect-evidence.ps1 -OutFile C:\temp\nekovia.txt
   ... -SkipDnsProbe     # 连 DNS 查询都不发
 #>
 [CmdletBinding()]
@@ -34,7 +34,7 @@ function Add-Table([string]$title, $rows) {
     foreach ($line in ($text -split "`r?`n")) { Add-Ev ("  " + $line) }
 }
 
-Add-Ev ("ClashUWP evidence    " + (Get-Date -Format "yyyy-MM-dd HH:mm:ss"))
+Add-Ev ("Nekovia evidence    " + (Get-Date -Format "yyyy-MM-dd HH:mm:ss"))
 Add-Ev ("Host=" + $env:COMPUTERNAME + "  User=" + $env:USERNAME)
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 Add-Ev ("PowerShell=" + $PSVersionTable.PSVersion + "  Admin=" + $isAdmin)
@@ -44,14 +44,15 @@ Add-Section "包"
 # ★【1.0.89 · Docs/38 §十四 · F5 同族】这里原先写死 <c>$pkgName = "421769c5-…"</c>，而 <c>3b11f69</c>
 #   那笔（1.0.74→1.0.75）把主清单 Identity Name 换成了 <c>8B8CC4F4.ClashUWP</c> ⇒ 这个取证脚本从改名那天起
 #   <b>每次</b>都走"未安装包"那一支，后面的 LocalState 一律为空 —— 不是"这台机没装"，是脚本在找一个不存在的包。
-#   改成按"名字里含 ClashUWP 且不是 CLI 那个包"反查：改名不再需要回来补字面量，本机同时装的
-#   <c>ClashUWP.Cli</c> 也不会被误当主应用。
+#   ★ 产品名已改为 Nekovia，但**包身份**仍是商店预留的 8B8CC4F4.ClashUWP（Package.StoreAssociation.xml），
+#     所以这里两个名字都认：老装机（ClashUWP）与新装机的包身份都可能出现，漏一个就会误报"未安装"。
+#   本机同时装的 CLI 包（ClashUWP.Cli / Nekovia.Cli）按 *.Cli 排除，不会被误当主应用。
 $pkg = Get-AppxPackage | Where-Object {
-    ($_.Name -like "*ClashUWP*") -and ($_.Name -notlike "*.Cli")
+    ($_.Name -in @("8B8CC4F4.ClashUWP", "8B8CC4F4.Nekovia")) -and ($_.Name -notlike "*.Cli")
 } | Sort-Object Version -Descending | Select-Object -First 1
 $localState = ""
 if ($null -eq $pkg) {
-    Add-Ev "  未安装包（按 *ClashUWP* 且非 *.Cli 反查，没命中）"
+    Add-Ev "  未安装包（按 8B8CC4F4.ClashUWP / 8B8CC4F4.Nekovia 且非 *.Cli 反查，没命中）"
 } else {
     Add-Ev ("  Name=" + $pkg.Name + "  Version=" + $pkg.Version + "  Arch=" + $pkg.Architecture)
     Add-Ev ("  Family=" + $pkg.PackageFamilyName)
@@ -141,20 +142,20 @@ Add-Table "NRPT policy" ($nrptPolicy | Select-Object Name,
     @{n='NameServers'; e={(@($_.NameServers) -join ',')}})
 
 # ---------------------------------------------------------------- 接口 / 地址 / 路由
-Add-Section "ClashUWP 接口（IPv4/IPv6）"
+Add-Section "Nekovia 接口（IPv4/IPv6）"
 $ifs = @(Get-NetIPInterface -ErrorAction SilentlyContinue |
-         Where-Object { $_.InterfaceAlias -like "*ClashUWP*" })
+         Where-Object { ($_.InterfaceAlias -like "*ClashUWP*") -or ($_.InterfaceAlias -like "*Nekovia*") })
 Add-Table "接口" ($ifs | Select-Object InterfaceIndex, InterfaceAlias, AddressFamily,
     ConnectionState, InterfaceMetric, NlMtu)
 
-Add-Section "ClashUWP 地址"
+Add-Section "Nekovia 地址"
 $addrs = @(Get-NetIPAddress -ErrorAction SilentlyContinue |
-           Where-Object { $_.InterfaceAlias -like "*ClashUWP*" })
+           Where-Object { ($_.InterfaceAlias -like "*ClashUWP*") -or ($_.InterfaceAlias -like "*Nekovia*") })
 Add-Table "地址" ($addrs | Select-Object InterfaceAlias, AddressFamily, IPAddress, PrefixLength)
 
-Add-Section "ClashUWP 路由"
+Add-Section "Nekovia 路由"
 $routes = @(Get-NetRoute -ErrorAction SilentlyContinue |
-            Where-Object { $_.InterfaceAlias -like "*ClashUWP*" })
+            Where-Object { ($_.InterfaceAlias -like "*ClashUWP*") -or ($_.InterfaceAlias -like "*Nekovia*") })
 Add-Table "路由" ($routes | Select-Object AddressFamily, DestinationPrefix, NextHop,
     InterfaceIndex, InterfaceAlias, RouteMetric, PolicyStore)
 
@@ -204,7 +205,7 @@ Add-Ev "  · dataface-plugin.txt 的 DnsIntoTunnel 行应与 NRPT 规则里的 D
 Add-Ev "    不一致 = NRPT 没换（或改了 nrpt-dns 但没断开重连）。"
 Add-Ev "  · Ipv6= 行：arm=0 必须是「未下发」；arm>=1 应能看到 v6 地址与 v6 路由。"
 Add-Ev "  · Dns= 行：应用 N 项 / 跳过什么 / 拒绝几行，与 dns-config.txt 对照。"
-Add-Ev "  · 断开后：NRPT 不应残留 Namespace=. 的规则；ClashUWP 路由应为 0。"
+Add-Ev "  · 断开后：NRPT 不应残留 Namespace=. 的规则；Nekovia 路由应为 0。"
 Add-Ev "  · 整机断网时先跑 restore-network.ps1（默认只列清单，-Execute 才清理）。"
 
 $text = ($script:out -join [Environment]::NewLine)

@@ -4,6 +4,10 @@
 依据：`Docs/96-国内分流修复操作手册-DNS角色与物理出口.md` §四 阶段 A
 交付：`ClashUWP/AppPackages/ClashUWP_1.0.163.0_Test/ClashUWP_1.0.163.0_x64_arm64.msixbundle`（65,195,384 B，已签名）
 
+> ★【2026-12-09 命名订正】产品名已改为 **Nekovia**；下面的**当前代码路径**已换成 `Nekovia/...`。
+> 本文记录的 1.0.163 产物路径、包内 `ClashUWP.dll`、`CN=gold` 签名等是**当时的事实**，按原样保留；
+> 包身份 `8B8CC4F4.ClashUWP` 是 Partner Center 预留值，不随产品改名。
+
 ---
 
 ## 一、一句话结论
@@ -48,12 +52,12 @@
 
 | 文件 | 改动 | 判据 |
 | --- | --- | --- |
-| `ClashUWP/Vpn/PhysicalEgress.cs`（新） | UDP 探针取**默认路由选中的源地址** → 映射到网卡（名/`IF_INDEX`/网关/状态）；落 `LocalState\physical-egress.txt`；给出 `物理出口选择=… source=pre-start-default-route` 日志行 | 只认正证据：源地址属于哪张卡的单播地址；源地址落在自家 `ClashUWP` L3 接口、网卡非 Up、探针给出多个源地址（存在更具体路由）⇒ 判**不可用**，空名降级 |
-| `ClashUWP/Vpn/ConfigAuthority.cs` | 新增应用权威行：顶层 `interface-name`（`Pin`/`App`），值来自 `PhysicalEgress`，带 `AcceptExisting`（去引号比对） | 只在不降级时加行；空名 ⇒ 一个字节不写 |
-| `ClashUWP/Vpn/KernelConfig.cs` | `Transform(... , string interfaceName = "")`；`ApplyTopRows` 从"改一格就 return"改成**逐格累加** | 顶层现在有两行（`ipv6` + `interface-name`），旧写法只会落地第一行 —— 这条不改，`interface-name` 会被静默跳过 |
-| `ClashUWP/Vpn/ClashVpnPlugin.cs` | ① `Connect` 里在 `VpnChannel.Start` **之前**采一次并传进改写器；② 起桥后（冷启动/常驻复用）用同一份记录 `PATCH`；③ 换网重绑前**重新采集**（名字与 `IF_INDEX` 都比），重绑成立后再 `PATCH`；④ `RestoreInterfaceBindingAsync` 的取值次序改为"显式参数 → 本次记录 → Go `BoundInterface()` → 上次快照"；⑤ 快照新增 `Egress=`（与 `BoundIface=` 分列）；⑥ `NetworkFollow` 基线改读同一份记录 | 冷启动：`interface-name` 由 `ApplyConfig` 落地；常驻复用：那条路**不重跑 `ApplyConfig`**，`PATCH` 才是真正的写手；降级时只出 warn、不 `PATCH` |
-| `ClashUWP/Backend/SubscriptionReload.cs` | 前台热重载同源：读 `physical-egress.txt` 的 `Name`，经 `ReadPersistedName()` 复核（`Authoritative=1` + 该网卡**现在还在且 Up**）后才传进 `Transform` | 不传的后果是把插件刚钉好的出口在热重载那一刻清空（同一个开关两种行为） |
-| `Tools/DnsConfigTest/Stubs.cs` | 补 `ClashUWP.Backend.SubscriptionManager` 的 `ActiveKey/NameKey` 一对常量桩 | 这是**既有红灯**（工作区里 `LocalSettings.cs` 已引用前台键，夹具没链）——本批跑离线测试时它先炸，补桩后全绿 |
+| `Nekovia/Vpn/PhysicalEgress.cs`（新） | UDP 探针取**默认路由选中的源地址** → 映射到网卡（名/`IF_INDEX`/网关/状态）；落 `LocalState\physical-egress.txt`；给出 `物理出口选择=… source=pre-start-default-route` 日志行 | 只认正证据：源地址属于哪张卡的单播地址；源地址落在自家 `ClashUWP` L3 接口、网卡非 Up、探针给出多个源地址（存在更具体路由）⇒ 判**不可用**，空名降级 |
+| `Nekovia/Vpn/ConfigAuthority.cs` | 新增应用权威行：顶层 `interface-name`（`Pin`/`App`），值来自 `PhysicalEgress`，带 `AcceptExisting`（去引号比对） | 只在不降级时加行；空名 ⇒ 一个字节不写 |
+| `Nekovia/Vpn/KernelConfig.cs` | `Transform(... , string interfaceName = "")`；`ApplyTopRows` 从"改一格就 return"改成**逐格累加** | 顶层现在有两行（`ipv6` + `interface-name`），旧写法只会落地第一行 —— 这条不改，`interface-name` 会被静默跳过 |
+| `Nekovia/Vpn/ClashVpnPlugin.cs` | ① `Connect` 里在 `VpnChannel.Start` **之前**采一次并传进改写器；② 起桥后（冷启动/常驻复用）用同一份记录 `PATCH`；③ 换网重绑前**重新采集**（名字与 `IF_INDEX` 都比），重绑成立后再 `PATCH`；④ `RestoreInterfaceBindingAsync` 的取值次序改为"显式参数 → 本次记录 → Go `BoundInterface()` → 上次快照"；⑤ 快照新增 `Egress=`（与 `BoundIface=` 分列）；⑥ `NetworkFollow` 基线改读同一份记录 | 冷启动：`interface-name` 由 `ApplyConfig` 落地；常驻复用：那条路**不重跑 `ApplyConfig`**，`PATCH` 才是真正的写手；降级时只出 warn、不 `PATCH` |
+| `Nekovia/Backend/SubscriptionReload.cs` | 前台热重载同源：读 `physical-egress.txt` 的 `Name`，经 `ReadPersistedName()` 复核（`Authoritative=1` + 该网卡**现在还在且 Up**）后才传进 `Transform` | 不传的后果是把插件刚钉好的出口在热重载那一刻清空（同一个开关两种行为） |
+| `Tools/DnsConfigTest/Stubs.cs` | 补 `Nekovia.Backend.SubscriptionManager` 的 `ActiveKey/NameKey` 一对常量桩 | 这是**既有红灯**（工作区里 `LocalSettings.cs` 已引用前台键，夹具没链）——本批跑离线测试时它先炸，补桩后全绿 |
 | `Tools/YamlShapeTest/Program.cs` | 新增 `InterfaceNameShapes96()` 七条断言 | 见 §四 |
 
 **日志口径**（96 篇 §4.2）：通道 `egress`；行格式

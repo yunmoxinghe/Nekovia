@@ -32,7 +32,7 @@ namespace Windows.Storage
     }
 }
 
-namespace ClashUWP.Vpn
+namespace Nekovia.Vpn
 {
     // LocalSettings / SettingsParse 的日志调用。
     // ★【1.0.133】从"吞掉"改成"记账"：本批要把「缺键不出声、认不出才出声」这条纪律
@@ -60,11 +60,11 @@ namespace ClashUWP.Vpn
     }
 }
 
-namespace ClashUWP.Backend
+namespace Nekovia.Backend
 {
     // ★【Docs/96】LocalSettings.Load() 里"通知标题回填"要读订阅键名。
     // 夹具只链 LocalSettings/SettingsParse，不链前台订阅管理器；这里补一对<b>同名常量</b>：
-    // 值必须与 ClashUWP\Backend\SubscriptionManager.cs 的 const 逐字相同，
+    // 值必须与 Nekovia\Backend\SubscriptionManager.cs 的 const 逐字相同，
     // 否则测出来的键名是另一套（那就不是"测产品，是测桩"）。
     internal static class SubscriptionManager
     {

@@ -13,7 +13,7 @@ uwp-bridge.exe
 uwp-bridge.pdb
 .local/
 
-# winapp 打包产物（清单与源码在 ClashUWP.Cli，msix 每次重打包都变，不入库）
+# winapp 打包产物（清单与源码在 Nekovia.Cli，msix 每次重打包都变，不入库）
 *.msix
 *.msixbundle
 
@@ -31,7 +31,9 @@ BundleArtifacts/
 publish*.log
 publish-*.log
 build-log*.txt
-# ★【1.0.90】上面三条盖不住这条线新用的命名（clashuwp-build-1090.log / clashuwp-cli-publish-103.log）
+# ★【1.0.90】上面三条盖不住这条线当时用的命名（clashuwp-build-1090.log / clashuwp-cli-publish-103.log）。
+#   这两条保留旧名是**有意为之**：它们只用于继续忽略改名（ClashUWP → Nekovia）之前生成的日志文件，
+#   不是产品标识；新日志由上面的 publish-*.log 覆盖。
 clashuwp-build-*.log
 clashuwp-cli-publish-*.log
 # ★【2026-11-07】这两个是 MSBuild 直接落在仓库根的固定名字（不带上面任何一条前缀模式）：
@@ -41,7 +43,9 @@ msbuild.log
 
 # ★【1.0.90】VS "Associate with Store" 生成的关联文件：含保留名与本机商店账户绑定，
 #   换机/换账户就会漂，且不属于源码。要入库得先确认里面没有账户凭据引用。
-ClashUWP/Package.StoreAssociation.xml
+#   ★ 文件内容里的 <MainPackageIdentityName>/<ReservedName> 仍是 ClashUWP —— 那是
+#     Partner Center 对该产品（9NV6BMCQ21G1）的预留包身份，不是产品名，别按改名去改它。
+Nekovia/Package.StoreAssociation.xml
 
 # 本地临时脚本与抓取产物
 check-logs.ps1

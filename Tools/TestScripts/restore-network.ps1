@@ -1,9 +1,9 @@
 ﻿<#
-ClashUWP 网络恢复（兜底）—— 清理「孤儿 NRPT + 幽灵路由」
+Nekovia 网络恢复（兜底）—— 清理「孤儿 NRPT + 幽灵路由」
 
 背景：VPN 会话收尾不干净时，Windows 可能留下
   · 一条 Namespace="." 的根 NRPT 规则，把整机解析指向已死的隧道 DNS；
-  · 挂在已消失接口上的 ClashUWP 路由。
+  · 挂在已消失接口上的 Nekovia 路由。
 两者叠加=整机断网。本脚本只清这两类残留。
 
 ★ 它不做的事（刻意不做）：
@@ -37,7 +37,7 @@ $ErrorActionPreference = "Continue"
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
-Write-Host "== ClashUWP 网络恢复 =="
+Write-Host "== Nekovia 网络恢复 =="
 Write-Host ("模式: " + $(if ($Execute) { "EXECUTE（会修改）" } else { "DRY-RUN（只读）" }) + "   Admin=" + $isAdmin)
 Write-Host ""
 
@@ -49,21 +49,23 @@ if ($Execute -and -not $isAdmin) {
 # ---------------------------------------------------------------- VPN 状态
 $connected = @()
 try {
+    # ★ 新旧两个名字都要认：ClashUWP 是改名前的产品/条目名，旧装机上残留的正是它。
     $connected += @(Get-VpnConnection -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -like "*ClashUWP*" -and $_.ConnectionStatus -eq "Connected" })
+        Where-Object { ($_.Name -like "*ClashUWP*" -or $_.Name -like "*Nekovia*") -and $_.ConnectionStatus -eq "Connected" })
     $connected += @(Get-VpnConnection -AllUserConnection -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -like "*ClashUWP*" -and $_.ConnectionStatus -eq "Connected" })
+        Where-Object { ($_.Name -like "*ClashUWP*" -or $_.Name -like "*Nekovia*") -and $_.ConnectionStatus -eq "Connected" })
 } catch { }
 
 if ($connected.Count -gt 0) {
-    Write-Host ("检测到 ClashUWP VPN 仍为 Connected：" + (($connected | ForEach-Object { $_.Name }) -join ", ")) -ForegroundColor Yellow
+    Write-Host ("检测到 Nekovia VPN 仍为 Connected：" + (($connected | ForEach-Object { $_.Name }) -join ", ")) -ForegroundColor Yellow
     Write-Host "  正常做法是先断开 VPN 再清理；若整机已断、只有 -Force 能救，请自行确认后再加 -Force。" -ForegroundColor Yellow
     Write-Host ""
 }
 
 # ---------------------------------------------------------------- NRPT 候选
 $tunnelDns = @("223.5.5.5", "119.29.29.29")
-$namePattern = "ClashUWP|421769c5-17f4-4287-b6c1-193222d21e14"
+# ★ ClashUWP 与 421769c5-… 是历史名称/旧家族，保留在匹配式里专用于**旧装机残留检测**，不是产品标识。
+$namePattern = "ClashUWP|Nekovia|421769c5-17f4-4287-b6c1-193222d21e14"
 $allRules = @(Get-DnsClientNrptRule -ErrorAction SilentlyContinue)
 $nrptCandidates = @()
 $seenNrpt = @{}
@@ -90,7 +92,7 @@ foreach ($rule in $nrptCandidates) {
                 "  display=" + $rule.DisplayName) -ForegroundColor Yellow
 }
 if ($nrptCandidates.Count -eq 0 -and $allRules.Count -gt 0) {
-    Write-Host "  没匹配到 ClashUWP 名字/默认隧道 DNS。若确认是残留，请人工核对后用 -AllNrpt。" -ForegroundColor DarkYellow
+    Write-Host "  没匹配到 Nekovia 名字/默认隧道 DNS。若确认是残留，请人工核对后用 -AllNrpt。" -ForegroundColor DarkYellow
 }
 
 # ---------------------------------------------------------------- 路由候选
@@ -102,7 +104,7 @@ $routeSources = @(
 )
 foreach ($table in $routeSources) {
     foreach ($rt in $table) {
-        if ($rt.InterfaceAlias -notlike "*ClashUWP*") { continue }
+        if (($rt.InterfaceAlias -notlike "*ClashUWP*") -and ($rt.InterfaceAlias -notlike "*Nekovia*")) { continue }
         $key = ("" + $rt.InterfaceIndex + "|" + $rt.DestinationPrefix + "|" + $rt.NextHop + "|" + $rt.PolicyStore)
         if ($seenRoute.ContainsKey($key)) { continue }
         $seenRoute[$key] = $true
@@ -110,7 +112,7 @@ foreach ($table in $routeSources) {
     }
 }
 
-Write-Host ("ClashUWP 路由候选: " + $routeCandidates.Count)
+Write-Host ("Nekovia 路由候选: " + $routeCandidates.Count)
 foreach ($rt in $routeCandidates) {
     Write-Host ("  [ROUTE] " + $rt.AddressFamily + " " + $rt.DestinationPrefix +
                 " -> " + $rt.NextHop + "  if=" + $rt.InterfaceIndex +
@@ -119,7 +121,7 @@ foreach ($rt in $routeCandidates) {
 
 if ($nrptCandidates.Count -eq 0 -and $routeCandidates.Count -eq 0) {
     Write-Host ""
-    Write-Host "未发现 ClashUWP 相关残留（NRPT 根规则 / ClashUWP 路由）。" -ForegroundColor Green
+    Write-Host "未发现 Nekovia 相关残留（NRPT 根规则 / Nekovia 路由）。" -ForegroundColor Green
     Write-Host "若网络仍异常：先跑 collect-evidence.ps1 取证，检查物理网卡/DNS 设置；"
     Write-Host "不要直接做「网络重置」，它会清掉更多状态。"
     exit 0
@@ -135,7 +137,7 @@ if (-not $Execute) {
 
 if ($connected.Count -gt 0 -and -not $Force) {
     Write-Host ""
-    Write-Host "检测到 ClashUWP VPN 仍为 Connected，未做任何修改。" -ForegroundColor Red
+    Write-Host "检测到 Nekovia VPN 仍为 Connected，未做任何修改。" -ForegroundColor Red
     Write-Host "先断开 VPN；若确认要强拆，加 -Force 重跑。" -ForegroundColor Red
     exit 3
 }
@@ -177,10 +179,10 @@ $leftRules = @(Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Objec
     if ($AllNrpt) { $true } else { $root -and (($l -match $namePattern) -or $ns) }
 })
 $leftRoutes = @(Get-NetRoute -ErrorAction SilentlyContinue |
-    Where-Object { $_.InterfaceAlias -like "*ClashUWP*" })
+    Where-Object { ($_.InterfaceAlias -like "*ClashUWP*") -or ($_.InterfaceAlias -like "*Nekovia*") })
 
 Write-Host ""
-Write-Host ("复核：剩余 NRPT 候选=" + $leftRules.Count + "  剩余 ClashUWP 路由=" + $leftRoutes.Count)
+Write-Host ("复核：剩余 NRPT 候选=" + $leftRules.Count + "  剩余 Nekovia 路由=" + $leftRoutes.Count)
 
 $probe = ""
 try {
@@ -197,5 +199,5 @@ if ($failed -gt 0 -or $leftRules.Count -gt 0 -or $leftRoutes.Count -gt 0) {
     exit 1
 }
 
-Write-Host "清理完成：未发现 ClashUWP 残留。" -ForegroundColor Green
+Write-Host "清理完成：未发现 Nekovia 残留。" -ForegroundColor Green
 exit 0

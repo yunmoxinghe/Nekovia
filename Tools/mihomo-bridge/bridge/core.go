@@ -105,17 +105,17 @@ func detectDefaultInterface(exclude string) string {
 // rebindInterface 探测并刷新出站绑定的物理网卡，记录到 b.boundIface。
 // ★ 调用方必须已持有 b.mu（Start 的两条路径都满足）。
 //
-// 探测：枚举 UP 网卡，排除自己的 VPN L3 接口（名为 ClashUWP）与虚拟网卡，
+// 探测：枚举 UP 网卡，排除自己的 VPN L3 接口（名为 Nekovia）与虚拟网卡，
 // 取第一个有 IPv4 的真实网卡（见 detectDefaultInterface 注释——旧的路由探测法
 // 在 VPN 起来后必然选中自己，是绑定从未发生的根因）。
 func (b *Bridge) rebindInterface() {
-	if name := detectDefaultInterface("ClashUWP"); name != "" {
+	if name := detectDefaultInterface("Nekovia"); name != "" {
 		dialer.DefaultInterface.Store(name)
 		b.boundIface = name // 记录到 Bridge，供 BoundInterface() 诊断
-		log.Infoln("[ClashUWP] 出站绑定物理网卡: %s（防全路由自环）", name)
+		log.Infoln("[Nekovia] 出站绑定物理网卡: %s（防全路由自环）", name)
 	} else {
 		b.boundIface = ""
-		log.Warnln("[ClashUWP] 未能探测物理网卡，出站可能被全路由回环")
+		log.Warnln("[Nekovia] 未能探测物理网卡，出站可能被全路由回环")
 	}
 }
 
@@ -206,7 +206,7 @@ func (b *Bridge) Start(configJSON []byte, mtu uint32, mmdbDir string) error {
 
 	vtun := NewVirtualTun(mtu)
 	tunOptions := tun.Options{
-		Name:                  "ClashUWP",
+		Name:                  "Nekovia",
 		MTU:                   mtu,
 		Inet4Address:          tunCfg.Inet4Address,
 		Inet6Address:          tunCfg.Inet6Address,
@@ -247,7 +247,7 @@ func (b *Bridge) Start(configJSON []byte, mtu uint32, mmdbDir string) error {
 
 	b.vtun = vtun
 	b.stack = st
-	log.Infoln("[ClashUWP] mihomo bridge started, mtu=%d, inet4=%v", mtu, tunCfg.Inet4Address)
+	log.Infoln("[Nekovia] mihomo bridge started, mtu=%d, inet4=%v", mtu, tunCfg.Inet4Address)
 	return nil
 }
 
@@ -267,7 +267,7 @@ func (b *Bridge) Stop() error {
 	// 关闭 RESTful 控制器：ReCreateServer 收到全空 Config 会先 Close 旧
 	// httpServer 且不再监听（server.go start()：Addr 为空则只关不开）。
 	route.ReCreateServer(&route.Config{})
-	log.Infoln("[ClashUWP] mihomo bridge stopped")
+	log.Infoln("[Nekovia] mihomo bridge stopped")
 	return err
 }
 
@@ -298,7 +298,7 @@ func (b *Bridge) GetPacket(dst []byte) (n int, ok bool) {
 		return 0, false
 	}
 	if len(pkt) > len(dst) {
-		log.Warnln("[ClashUWP] get_packet: packet %d > buffer %d, dropped", len(pkt), len(dst))
+		log.Warnln("[Nekovia] get_packet: packet %d > buffer %d, dropped", len(pkt), len(dst))
 		return 0, false
 	}
 	return copy(dst, pkt), true

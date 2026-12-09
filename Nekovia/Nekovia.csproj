@@ -1,0 +1,297 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <Nullable>enable</Nullable>
+    <UseUwp>true</UseUwp>
+    <!-- Reactor.Uwp 只做 x64 / arm64：原生桥 Reactor.Uwp.Native.dll 只带这两个架构的
+         预编译产物，x86 会缺 DLL（框架会回退自绘虚拟化，但没必要留这个坑）。 -->
+    <Platforms>x64;arm64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <DefaultLanguage>zh-CN</DefaultLanguage>
+    <PublishAot>true</PublishAot>
+    <PublishProfile>win-$(Platform).pubxml</PublishProfile>
+    <DisableRuntimeMarshalling>true</DisableRuntimeMarshalling>
+    <EnableMsixTooling>true</EnableMsixTooling>
+
+    <!-- CsWinRT1030：VpnChannel.Start 要传 IVector<HostName>（List<HostName>），
+         泛型 WinRT 接口跨 ABI 需要生成的 unsafe 代码，AOT 下必须开。 -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+
+    <!--
+      ★【1.0.76】本工程自己就是 CsWinRT 授权组件（写插件类必需）。
+
+      【为什么以前不需要、现在必需】
+        VpnBackgroundTask 住在独立组件工程时，注册激活工厂的是那个工程；
+        插件类搬进本工程后，必须由本工程自己产出 winmd + 导出 DllGetActivationFactory，
+        否则平台按清单 ActivatableClassId 去 LoadLibrary 时拿不到工厂
+        （部署报 0x80080204，根因就是非组件工程里 Generator.cs 的
+         `if (!IsCsWinRTComponent() && !ShouldGenerateWinMDOnly()) return;` 这条早退）。
+      【谁才是真门槛】
+        不是平台"exe 工程不能当插件宿主"，是 CsWinRT 生成器只给组件形态的工程注册类型
+        —— 这条属性就是那个开关，对 OutputType 没有门禁（targets 按属性无条件 import
+        Authoring.targets），WinExe 一样能用。
+
+      ★ 副作用一：授权器只扫 public 类型，规则 CsWinRT1001/1003/1004/1005/1006 以
+        Error 阻断构建 ⇒ 本工程 public 面必须只剩 VpnBackgroundTask
+        （`public sealed class … : IBackgroundTask`，成员只有 Run(IBackgroundTaskInstance)）。
+        App（基类是泛型闭合 ReactorApplication&lt;MainComponent&gt;）、
+        MainComponent（基类 Microsoft.UI.Reactor.Component 不可投影）、
+        VpnProfileSetup（Task&lt;string&gt;）全转 internal；
+        转 internal 不影响前台激活 —— AOT 下入口是 CustomNativeMain 的 __managed__Main，
+        平台不按 EntryPoint 反射托管类型。
+
+      ★ 副作用二（★ 这条曾被静态判断错过一次，下面是 1.0.76 实测的口径）：
+        Authoring.targets 把 $(AssemblyName).winmd 与 ProjectPri 作为 <c>&lt;Content&gt;</c>
+        项加进来，只带 Pack 元数据、没有 CopyToOutputDirectory —— 看上去进不了 payload。
+        但同文件还把<b>组件工程的 GetTargetPath 覆盖成"只返回那份 winmd"</b>，而本项目
+        走 IncludePublishItemsOutputGroup=true 的 publish 打包路线，那个 GetTargetPath
+        正好是发布项的来源 ⇒ winmd 照样进了 @(PackagingOutputs)，而它此刻还躺在 obj
+        生成目录里（复制到 TargetDir 挂在 AfterBuild，排在打包之后），第一次 Build 直接：
+            error APPX0702: Payload file '…\win-x64\Nekovia.winmd' does not exist
+        ⇒ 下方 NekoviaDropAuthoringPackagingArtifacts 不是保险，是必需。
+
+      ★ 副作用三：依赖 winmd 自动探测默认开着，会把 NuGet 依赖里的 winmd（Reactor.Uwp）
+        卷进授权元数据链。这里显式关掉。
+    -->
+    <CsWinRTComponent>true</CsWinRTComponent>
+    <CsWinRTDetectDependentAuthoringWinMDs>false</CsWinRTDetectDependentAuthoringWinMDs>
+
+    <!--
+      ★★ 这个开关现在的作用和以前不一样，但<b>绝对不能删</b>。
+
+        组件时代：它让主模块的 native DllGetActivationFactory 转发给被引用的组件，
+                  把组件与主工程合并进同一个 native 模块。
+        合并之后：本工程自己就是组件（上面 CsWinRTComponent），没有"被引用组件"可转发了，
+                  但它仍然是 BeforeMicrosoftNetSdk.targets 里唯一设置
+                  NativeLib=Shared + CustomNativeMain + 生成 Nekovia.exe 桩的开关：
+
+                    Condition="'$(CsWinRTMergeReferencedActivationFactories)' == 'true'
+                               AND (OutputType == Exe OR WinExe)"
+
+        删掉它的后果：NativeAOT 直接产出单一 Nekovia.exe，平台无法把 exe 当模块
+        LoadLibrary 取 DllGetActivationFactory ⇒ inProcessServer 失效，插件起不来
+        （0x8007007E 那一类）。清单 inProcessServer 的 Path 依旧填 Nekovia.dll。
+    -->
+    <CsWinRTMergeReferencedActivationFactories>true</CsWinRTMergeReferencedActivationFactories>
+
+    <!--
+      ★ 签名 + 单项目 MSIX 打包（等价 VS 里「项目 → 生成/发布 → 创建应用包」写入的项）。
+      manifest 的 Publisher 是商店关联身份 CN=A19C62A9-…，构建期**不指定任何 pfx**：
+      BuildTools.MSIX 的 _ValidateSigningCertificate 在商店档里自己生成一次性商店证书，
+      并顺手把 PackageCertificateKeyFile 清空再签（Packaging.targets:767 / :779）——
+      1.0.76 实测签上去的 A4A67B07…、1.0.143 实测 .cer 里的 CD786E9A… 都是这张临时证书，
+      也就是说那条 pfx 从来没参与过签名，只是在 AppxPackage 不为 true 的打包链
+      （命令行 Publish / GenerateAppxPackageOnBuild）里没人清空它，于是每包一次
+      警告 APPX0104（找不到文件）+ APPX0107（该证书不能签名）。
+      ★★ 被删掉的那行 PackageCertificateKeyFile 是本仓库还在 D:\fluentapps\repos\Nekovia 时
+        从**隔壁 DockedTools 仓库**抄来的绝对路径（Docked AI_StoreKey.pfx），本机从来没有这个
+        文件；仓库搬到 C: 之后连"同一台机器"这个前提都没了。Docs/29 §B 第 3 条早就判过
+        这种绝对路径不能留在发布配置里，这次是把它落地。
+      ★ 统一商店身份后：仓库不再保存任何本地/临时签名证书，本机侧载没有现成证书可用。
+        清单 Publisher 是商店的 CN=A19C62A9-…，侧载证书只需 Subject 与这个串完全一致
+        （自签也可），但那张证书不在仓库里 —— 构建与打包能跑，装包要另行决定证书来源。
+      ★ AOT 打包两个坑（已用下方 IncludePublishItemsOutputGroup=true 一并解决）：
+        1) BuildTools.MSIX 只会在 GenerateAppxPackageOnBuild=true 时自动收集 AOT
+           发布产物；走 PublishAppxPackage 路线必须显式开 IncludePublishItemsOutputGroup，
+           否则包内装的是 CoreCLR 构建产物而非 AOT 原生产物。
+        2) 开了 IncludePublishItemsOutputGroup 后，Nekovia.exe 入口桩由发布产物
+           （ResolvedFileToPublish）正确提供，无需再手工补 apphost。 -->
+    <AppxPackageSigningEnabled>True</AppxPackageSigningEnabled>
+    <!-- 让 `msbuild -t:Publish`（走 pubxml 的 RID/SelfContained 出 AOT 产物）之后
+         追加生成签名 MSIX。等价 VS「创建应用包」在 Publish 阶段产出包。 -->
+    <PublishAppxPackage>true</PublishAppxPackage>
+    <!-- ★ AOT 打包关键：BuildTools.MSIX 里 IncludePublishItemsOutputGroup 只在
+         GenerateAppxPackageOnBuild=true 时自动置 true；我们走 PublishAppxPackage（Publish
+         之后打包）路线它不会自动开，导致包内装的是 CoreCLR 构建产物而非 AOT 原生产物。
+         这里显式置 true，让 GetPackagingOutputs 走 __GetPublishItems 收集 AOT 原生文件，
+         并触发 WinAppSdkRemoveLinkedFilesFromPayload 剔除托管运行时。 -->
+    <IncludePublishItemsOutputGroup>true</IncludePublishItemsOutputGroup>
+    <GenerateTemporaryStoreCertificate>True</GenerateTemporaryStoreCertificate>
+    <GenerateAppInstallerFile>False</GenerateAppInstallerFile>
+    <AppxPackageSigningTimestampDigestAlgorithm>SHA256</AppxPackageSigningTimestampDigestAlgorithm>
+    <AppxAutoIncrementPackageRevision>True</AppxAutoIncrementPackageRevision>
+    <GenerateTestArtifacts>False</GenerateTestArtifacts>
+    <AppxBundle>Auto</AppxBundle>
+    <AppxBundlePlatforms>x64|arm64</AppxBundlePlatforms>
+    <HoursBetweenUpdateChecks>0</HoursBetweenUpdateChecks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Reactor.Uwp" Version="0.1.0-alpha.13" />
+    <!-- 消费 Nekovia.Vpn 这一已 AOT 化的 CsWinRT 组件所需的投影支持：
+         组件 AOT 后其 GetTargetPath 是 .winmd，.NET 5+ 直接引用 winmd 会报
+         NETSDK1130；本包在构建时从 winmd 生成 C# 投影绕开该错误。 -->
+    <PackageReference Include="Microsoft.Windows.CsWinRT" Version="2.3.1" />
+  </ItemGroup>
+
+  <!--
+    ★【1.0.76】组件工程 Nekovia.Vpn 已回收进本工程（插件源码在 Nekovia\Vpn\，
+      命名空间保持 Nekovia.Vpn 不变 —— 这样清单里的 ActivatableClassId 一个字都不用改）。
+
+    以前必须用 PackageReference（本地 feed nuget.config）而不是 ProjectReference，
+    真实原因不是平台，是 CsWinRT：Authoring.targets 覆盖了组件工程的 GetTargetPath，
+    只暴露 .winmd，主工程 AOT 编译因此拿不到组件实现 IL，merge 无对象可合并。
+    现在同一 assembly、同一份源码被 AOT 编进主模块，这条约束连 feed 一起消失：
+    nuget.config 与 artifacts\packages（41 个 nupkg）删除，双版本号轨结束，
+    "插件源码改了必须重新 pack 并跳版本号否则吃旧 nupkg"这条纪律不再需要存在。
+
+    清单 inProcessServer 的 Path 依旧填本工程自己的原生模块 Nekovia.dll
+    （NativeLib=Shared 由上面那个合并开关触发），不需要 WinRT.Host.* / Nekovia.Vpn.dll。
+
+    历史教训：不要用 Content 手工把托管组件 DLL 塞进包。
+  -->
+
+  <!--
+    ★【1.0.76】本工程开了 CsWinRTComponent 之后必须补这一段。
+
+      CsWinRT 的 Authoring.targets 把组件工程的 GetTargetPath 覆盖成
+      "只返回 $(TargetDir)$(AssemblyName).winmd"（Authoring.targets:157，
+      那是给 ProjectReference 消费方和 C++ 用的）。对本工程这种
+      "自己就是宿主、没人引用自己"的 AOT 应用，这条覆盖会让授权生成的 winmd
+      混进 GetPackagingOutputs 的 payload 清单，而文件此刻还躺在 obj 的生成目录里
+      （Copy 到 TargetDir 那步挂在 BeforeTargets=AfterBuild，排在打包之后），于是：
+
+          error APPX0702: Payload file '...\bin\...\win-x64\Nekovia.winmd' does not exist
+
+      【为什么不干脆让它进包】
+        平台是纯清单驱动激活的：读 ActivatableClassId + Path，LoadLibrary(Nekovia.dll)，
+        取 DllGetActivationFactory —— 不查 winmd（清单"事实 2"）。
+        而现在这个包里根本没有 winmd，1.0.75 装得好好的 ⇒ 前台激活也不依赖包内 winmd。
+        往里加一个"只声明 VpnBackgroundTask、不声明 EntryPoint 那个 Nekovia.App"的 winmd，
+        等于给部署校验引入一条从没验证过的新路径，不值得。
+      ⇒ 从 payload 清单里摘掉它，包内容与合并前逐字一致。
+        （Content 与 ContentWithTargetPath 一并摘：Authoring.targets:263
+         CsWinRTIncludeHostDlls 注入的 winmd / pri / transitive .targets 三个 Content 项
+         只该用于 nupkg 打包，不该参与 msix。）
+  -->
+  <Target Name="NekoviaDropAuthoringPackagingArtifacts" AfterTargets="CsWinRTIncludeHostDlls;GetPackagingOutputs" BeforeTargets="_ComputeAppxPackagePayload">
+    <ItemGroup>
+      <Content Remove="$(TargetDir)$(AssemblyName).winmd" />
+      <Content Remove="$(ProjectPriFullPath)" />
+      <Content Remove="$(AuthoringTransitiveTargets)" />
+      <ContentWithTargetPath Remove="$(TargetDir)$(AssemblyName).winmd" />
+      <ContentWithTargetPath Remove="$(ProjectPriFullPath)" />
+      <ContentWithTargetPath Remove="$(AuthoringTransitiveTargets)" />
+      <PackagingOutputs Remove="$(TargetDir)$(AssemblyName).winmd" />
+    </ItemGroup>
+  </Target>
+
+  <!--
+    ★★【1.0.148】error MSB4036「未找到 WinAppSdkSignAppxPackageBundle 任务」
+      —— 占掉 VS 给 UseUwp 工程兜底的 MSIX targets 版本号。
+
+    【报错那一行的形状（本机文件一手）】
+      1.7.20250806.1 的 Packaging.targets :2326 调用 <WinAppSdkSignAppxPackageBundle>，
+      而同文件 :58 只声明了 ...Crypto.WinAppSdkSignAppxPackage，全文件没有任何 Bundle 版
+      签名任务的 UsingTask ⇒ 该元素一旦被执行就是 MSB4036，跟本工程代码无关。
+      微软后来把这行拼写改回正确任务名：本机缓存实测 1.7.251221100 / 1.7.260930100 里
+      WinAppSdkSignAppxPackageBundle 出现 0 次，资源包签名改成调用 WinAppSdkSignAppxPackage。
+      上游单 microsoft/WindowsAppSDK#5820（maintainer 记修在 1.7.251221100）
+      + 重复单 microsoft-ui-xaml#10793 / #10683。
+
+    【什么条件才走到这一行（读 targets 判据，非猜）】
+      :2326 在 _CreateUploadResourcePackages（:2303）里，该 target 要求
+        BuildAppxUploadPackageForUap == 'true' 且 AppxBundleResourcePacksProducingPlatform == PackageArchitecture；
+      前者由 UapAppxPackageBuildMode 决定：StoreOnly / CI / StoreAndSideload → true（:321-327），
+      SideloadOnly → false（:311-317），命令行未显式设 BuildMode 时 :1580-1586 也默认关掉。
+      .csproj.user 当前是 StoreOnly ⇒ 正好落在 true 那一支。
+      资源包那半：上游 #5820 的实测复现步骤是"清单里加 scale-100 缩放资产即复现、删掉即好"，
+      与 :2326 逐字批处理 _AppxUploadBundleResourceFileMaps 的形状一致。
+      ★ 还有一格没钉死：本工程 :103 是 AppxPackageSigningEnabled=False，而 :2326 的元素条件
+        正是 '== true'，命令行构建理应跳过该元素；哥哥报的条目写的是「错误(活动)」，那是 VS
+        项目系统求值期的错误列表，不等于 MSBuild 真执行到了这里。到底是"只挂在活动列表"
+        还是"真阻断商店档打包"，要在 VS 里跑一次 StoreOnly 才钉得死 —— 换版两种情形都消。
+
+    【为什么版本号会被钉在 1.7.20250806.1】
+      VS 的 Microsoft.Windows.UI.Xaml.CSharp.ModernNET.Targets :302 把
+      MicrosoftWindowsSDKBuildToolsMSIXPackageVersion 兜底成 1.7.20250806.1，
+      :343 再以 IncludeAssets=build / PrivateAssets=all 的隐式 PackageReference 注入。
+      :302 带 Condition=='""'，所以工程侧先赋值就能顶掉它 —— 下面就是这个赋值。
+      ★ 注意这条链和 WindowsAppSDK 无关：本工程 obj\project.assets.json 里根本没有
+        Microsoft.WindowsAppSDK，不存在"SDK 传递依赖要求更新版"这回事。
+
+    【为什么选 1.7.260930100 而不是刚修拼写的 1.7.251221100】
+      251221100 只修拼写；_GenerateAppxUploadSymbolPackage 仍然没有
+      DependsOnTargets=_EnsurePdbCmfExeFullPath（本机实测 251221100 无、260930100 有），
+      也就是下面 MSB4044 兜底所治的那个洞还在。260930100 一并修，且本机 NuGet 缓存里
+      nupkg + tools/net6.0 + tools/net472 任务 DLL 齐全，无网也能还原。
+
+    【不做的事】
+      不改 .csproj.user 的 StoreOnly（商店档要 .msixupload，绕开 upload 管线是躲不是修）；
+      不手改 NuGet 缓存里那份 targets（污染全机其它工程 + 下次还原即失效的偏方）；
+      不删 Package.appxmanifest 里的 scale-* 资产（上游有人这么"解决"，代价是多 DPI 图标）。
+
+    【换版前的扫描】把该版 targets 的 UsingTask 声明与全部 WinAppSdk* 调用对过：
+      1.7.20250806.1 真正未声明的任务调用只有 :2326 这一处，两个新版 0 处
+      （WinAppSdkWin32Manifest 是 ItemGroup 里的项名，不是任务，三个版本都有，属误报）。
+
+    ★ 未编译验证：本批只做了读文件 + 离线版本比对 + restore。MSIX 全链
+      （bundle / symbol package / msixupload）要哥哥在 VS 里实测一次「创建应用包」StoreOnly 档。
+  -->
+  <PropertyGroup>
+    <MicrosoftWindowsSDKBuildToolsMSIXPackageVersion>1.7.260930100</MicrosoftWindowsSDKBuildToolsMSIXPackageVersion>
+    <PackageCertificateKeyFile>Nekovia_TemporaryKey.pfx</PackageCertificateKeyFile>
+
+    <!--
+      ★【统一商店身份】本仓库不保存任何本地/临时签名证书（原 Nekovia_TemporaryKey.pfx、
+        CN=gold 那套身份已删除），PackageCertificateKeyFile 任何档位都为空。
+        商店档签名由 Package.StoreAssociation.xml 生成的一次性商店证书完成
+        （Subject=CN=A19C62A9…），与源清单 Identity/@Publisher 同一口径。
+        原因（Docs/93 §三）：清单生成时若给了 PackageCertificateKeyFile
+        （Packaging.targets:3556 把 CertificateFile 传给 WinAppSdkGenerateAppxManifest），
+        开发证书的 Subject 会顶掉源清单的 Identity/@Publisher，签名与商店身份对不上
+        ⇒ SignerSign 0x8007000B / APPX1204。
+      ★ 不要把它改回赋值 —— 那会让商店档悄悄签上别的发布者身份，上传后按
+        「无效软件包发布者名称」被退（Docs/90 §一）。
+    -->
+  </PropertyGroup>
+
+  <!--
+    ★ 打应用包时的 error MSB4044（WinAppSdkGenerateAppxSymbolPackage 的必需参数
+      MsPdbCmfExeFullpath 未赋值，BuildTools.MSIX 1.7.20250806.1 的 Packaging.targets:3080）兜底。
+
+      根因在那一版 targets 本身，不在本工程：
+        _GenerateAppxUploadSymbolPackage（:3067）不给这个参数兜底，只从
+        $(PdbCmfx64ExeFullPath) / $(PdbCmfx86ExeFullPath) 抄值，而这两个属性只在
+        _EnsurePdbCmfExeFullPath（:2986）里算。调它的链有两条，只有一条排了 ensure：
+          GenerateMsixPackageDependsOn :481  ensure 在符号目标之前 ⇒ 正常；
+          _CreateAppxBundlePlatformSpecificArtifactsDependsOn :1763  只列符号目标 ⇒ 参数为空。
+      微软在 1.7.260930100 里给这个目标补了 DependsOnTargets=_EnsurePdbCmfExeFullPath。
+      那一版还顺手换掉了 :3039 自相矛盾的判据（条件写 Exists($(MsPdbCmfExeFullpath))，
+      而这个属性正是它自己 DependsOn 的 ensure 才设的，条件先于 DependsOn 求值 ⇒ 恒假）。
+      ★【1.0.148 口径更新】上面那段版本覆盖已经把工具链顶到 1.7.260930100，
+        这条兜底从"必需"降级成"保险"，**保留不删**：谁把
+        MicrosoftWindowsSDKBuildToolsMSIXPackageVersion 改回 VS 默认，它立刻又是必需的。
+      ★ 原来"已知救不回的一半"（bundle 链上 :3039 那个 sideload .appxsym 静默不出）
+        按新版判据应当随换版恢复 —— 本批没上机验过，属推断，要看 VS 那次打包的产物清单才钉得死。
+      这里不写死 mspdbcmf.exe 路径，用的是包自带的 _EnsurePdbCmfExeFullPath。
+  -->
+  <Target Name="NekoviaEnsurePdbCmfExeFullPath" BeforeTargets="_GenerateAppxUploadSymbolPackage" DependsOnTargets="_EnsurePdbCmfExeFullPath" />
+
+  <!--
+    ★ 路线 A 数据面：Go c-shared 原生 DLL（Tools\mihomo-bridge 编译产物）。
+      DllImport("clash_bridge") 靠包目录解析，须随 MSIX 打到包根。
+      这是原生 DLL，不受「不要用 Content 手工塞托管组件 DLL」那条历史教训约束。
+      注意：DLL 为 x64 编译（Go 侧当前只出 x64）；arm64 包暂不包含（见下方 Condition）。
+  -->
+  <ItemGroup Condition="'$(Platform)' == 'x64'">
+    <Content Include="..\Tools\mihomo-bridge\clash_bridge.dll" Link="clash_bridge.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
+  <!--
+    ★ GEOIP 规则（用户配置如 GEOIP,CN）在 config.Parse 阶段加载 MMDB，缺文件直接
+      start 失败（can't download MMDB）。mmdb 与架构无关，无条件打进包根；
+      插件侧把 Package.InstalledLocation 作为 mmdbDir 传给 clash_bridge_start。
+  -->
+  <ItemGroup>
+    <Content Include="..\Tools\mihomo-bridge\Country.mmdb" Link="Country.mmdb">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+</Project>

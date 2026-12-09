@@ -6,6 +6,11 @@
 
 前序文档：Docs/23（DNS 配置与生效路径）、Docs/32（早期国内站点故障矩阵）、Docs/33（旧结论订正）、Docs/62（换网重绑）、Docs/74（DNS 权威键表）。本文取代“必须新增 `direct-nameserver`”和“应把 `223.5.5.5` 排除出 VPN”这两种过度结论，不删除旧文。
 
+> ★【2026-12-09 命名订正】产品名已由 ClashUWP 改为 **Nekovia**；本文的**当前代码路径**已换成
+> `Nekovia/...`。文中的 `ClashUWP` 只出现在两类地方：① Partner Center 预留包身份
+> `8B8CC4F4.ClashUWP`（不可改，见 `Nekovia/Package.StoreAssociation.xml`）；② 2026-11 之前的
+> 实测/产物记录（当时名称，保留以对照）。新旧装机的 VPN 接口名分别是 `ClashUWP` 与 `Nekovia`，检测时两个都认。
+
 ---
 
 ## 一、最终执行口径
@@ -42,14 +47,14 @@
 
 | 文件 | 现有职责 | 本文要求的改法 |
 | --- | --- | --- |
-| `ClashUWP/Vpn/ClashVpnPlugin.cs` | 建路由、启动 `VpnChannel`、启动/复用桥、网络变化重绑、NRPT 生效 DNS | 在 `VpnChannel.Start` 前捕获真实默认出口；把结果交给桥；保留 `NetworkFollow` 与复用重绑 |
-| `ClashUWP/Vpn/MihomoBridge.cs` | C# ↔ Go ABI | 如需新增参数，只扩展 ABI，不复制一套网卡探测算法 |
-| `ClashUWP/Vpn/AdapterHealth.cs` | 判断当前绑定接口是否仍健康 | 保留；健康判断不等于默认出口选择 |
+| `Nekovia/Vpn/ClashVpnPlugin.cs` | 建路由、启动 `VpnChannel`、启动/复用桥、网络变化重绑、NRPT 生效 DNS | 在 `VpnChannel.Start` 前捕获真实默认出口；把结果交给桥；保留 `NetworkFollow` 与复用重绑 |
+| `Nekovia/Vpn/MihomoBridge.cs` | C# ↔ Go ABI | 如需新增参数，只扩展 ABI，不复制一套网卡探测算法 |
+| `Nekovia/Vpn/AdapterHealth.cs` | 判断当前绑定接口是否仍健康 | 保留；健康判断不等于默认出口选择 |
 | `Tools/mihomo-bridge/bridge/core.go` | `detectDefaultInterface()`、`rebindInterface()`、`DefaultInterface.Store()` | 优先消费 C# 明确传入的出口；旧探测只作缺省兜底并出声 |
-| `ClashUWP/Vpn/ConfigAuthority.cs` | 决定哪些 DNS 键归应用、订阅或用户 | 不把 `direct-nameserver` 擅自提升为应用权威键 |
-| `ClashUWP/Vpn/KernelConfig.cs` | 生成最小 DNS 块及最终 YAML | 保持 fake-ip；修改 bootstrap 时只走单一路径并留账 |
-| `ClashUWP/Vpn/DnsConfig.cs` | `dns-config.txt` 白名单、校验、模板 | 已支持 `default-nameserver`、`direct-nameserver`；当前未支持 `direct-nameserver-follow-policy` |
-| `ClashUWP/Vpn/RouteInclusion.cs` | include/exclude 四桶 | 仅 D 阶段确有必要时扩展，不作为 A/B/C 的前置改动 |
+| `Nekovia/Vpn/ConfigAuthority.cs` | 决定哪些 DNS 键归应用、订阅或用户 | 不把 `direct-nameserver` 擅自提升为应用权威键 |
+| `Nekovia/Vpn/KernelConfig.cs` | 生成最小 DNS 块及最终 YAML | 保持 fake-ip；修改 bootstrap 时只走单一路径并留账 |
+| `Nekovia/Vpn/DnsConfig.cs` | `dns-config.txt` 白名单、校验、模板 | 已支持 `default-nameserver`、`direct-nameserver`；当前未支持 `direct-nameserver-follow-policy` |
+| `Nekovia/Vpn/RouteInclusion.cs` | include/exclude 四桶 | 仅 D 阶段确有必要时扩展，不作为 A/B/C 的前置改动 |
 
 **不要另起一份“网络是否变化”的监听。**现有 `NetworkFollow → rebindInterface()` 已覆盖常驻桥复用与换网场景；要修的是它拿到的出口依据，而不是再建第二条重绑链。
 
@@ -62,7 +67,7 @@
 以下命令均为只读。包族如有变化，按实际目录替换。
 
 ```powershell
-$state = Join-Path $env:LOCALAPPDATA 'Packages\8B8CC4F4.ClashUWP_y0tg80em3rma2\LocalState'
+$state = Join-Path $env:LOCALAPPDATA ('Packages\' + (Get-AppxPackage 8B8CC4F4.ClashUWP).PackageFamilyName + '\LocalState')
 Get-Content -LiteralPath (Join-Path $state 'dataface-plugin.txt')
 Get-NetRoute -AddressFamily IPv4 | Sort-Object RouteMetric,InterfaceMetric
 Get-NetAdapter | Sort-Object ifIndex
@@ -103,7 +108,7 @@ if (Test-Path -LiteralPath (Join-Path $state 'dns-config.txt')) {
 1. **采集时点必须在 `VpnChannel.Start` 之前。**VPN 路由安装后再看默认路由，可能读到 VPN 自己。
 2. 依据实际默认路由和下一跳选择接口，不再以“第一个 UP 且有 IPv4”为正常路径。
 3. 同一份结果至少保存：接口友好名、接口索引、下一跳、地址族、采集时间和选择原因。
-4. 排除本包 `ClashUWP` 接口；对第三方 VPN/虚拟接口只按明确证据排除，不能仅凭名称猜物理出口。
+4. 排除本包接口（新装 `Nekovia`，旧装残留 `ClashUWP`，两个名字都要认）；对第三方 VPN/虚拟接口只按明确证据排除，不能仅凭名称猜物理出口。
 5. 将接口名显式传给 Go，由 Go 继续执行唯一的 `dialer.DefaultInterface.Store(name)`。
 6. C# 无法确定出口时要明确降级并记录原因；不能静默写成“已绑定物理网卡”。
 7. 首次启动、常驻桥复用、换网重绑、热重载后恢复 `interface-name` 必须读同一份出口记录。
@@ -267,7 +272,7 @@ winapp run --no-launch -c Debug
 ```powershell
 Find-NetRoute -RemoteIPAddress 223.5.5.5
 Find-NetRoute -RemoteIPAddress 223.6.6.6
-Get-NetRoute -InterfaceAlias 'ClashUWP*'
+Get-NetRoute -InterfaceAlias 'ClashUWP*','Nekovia*'
 Get-DnsClientNrptRule
 nslookup doh.pub 223.6.6.6
 curl.exe -4 -I --max-time 10 https://www.baidu.com/

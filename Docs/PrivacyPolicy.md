@@ -1,22 +1,23 @@
-# ClashUWP 隐私政策 / Privacy Policy
+# Nekovia 隐私政策 / Privacy Policy
 
 中文版在上，英文版在下（内容等价）。
 Chinese version first, English version below (equivalent content).
 
 最后更新 / Last updated：2026-11-05
-适用版本 / Applies to：ClashUWP 1.0.x（Microsoft Store 版与侧载版同一份政策）
+适用版本 / Applies to：Nekovia 1.0.x（Microsoft Store 版与侧载版同一份政策）
 
 ---
 
 ## 一、一句话
 
-ClashUWP 是一个在你自己的设备上运行、只为你自己的网络服务的客户端。
+Nekovia 是一个在你自己的设备上运行、只为你自己的网络服务的客户端。
 **开发者不收集、不接收、不存储你的任何数据**：没有账号系统，没有统计/遥测，没有广告 SDK，没有崩溃上报。
 本应用发出的全部网络请求只可能到达下面第三节列出的那几类目标，而这几类目标**没有一个是开发者运营的**。
 
 ## 二、设备上存了什么，存在哪儿
 
 所有数据都存在应用自己的沙盒目录里（`%LOCALAPPDATA%\Packages\8B8CC4F4.ClashUWP_4tjvwvefxrz66\LocalState`），包括：
+（路径里的 `8B8CC4F4.ClashUWP` 是 Microsoft Store 分配给本产品的**包身份/包族名**，不是产品名；产品名是 Nekovia。包身份不可更改。）
 
 | 内容 | 文件 | 为什么存 |
 |---|---|---|
@@ -71,17 +72,18 @@ yunmoxinghe@outlook.com
 
 ---
 
-# ClashUWP Privacy Policy (English)
+# Nekovia Privacy Policy (English)
 
 ## 1. In one line
 
-ClashUWP is a client that runs entirely on your own device and serves only your own network.
+Nekovia is a client that runs entirely on your own device and serves only your own network.
 **The developer collects, receives and stores nothing of yours**: no accounts, no analytics or telemetry, no advertising SDK, no crash reporting.
 Every request the app makes can only reach one of the destination classes listed in section 3 below — and **none of them is operated by the developer**.
 
 ## 2. What is stored on your device, and where
 
 All data lives in the app's own sandbox (`%LOCALAPPDATA%\Packages\8B8CC4F4.ClashUWP_4tjvwvefxrz66\LocalState`):
+(the `8B8CC4F4.ClashUWP` in that path is the **package identity / package family name** assigned to this product by the Microsoft Store, not the product name; the product name is Nekovia. The package identity cannot be changed.)
 
 | Content | Files | Why |
 |---|---|---|
@@ -132,4 +134,4 @@ Material changes update the date at the top of this page and ship with the next 
 ## 8. Contact
 
 yunmoxinghe@outlook.com
-(This is both the support and the privacy contact for ClashUWP, and the contact entered on the Microsoft Store product listing.)
+(This is both the support and the privacy contact for Nekovia, and the contact entered on the Microsoft Store product listing.)

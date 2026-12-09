@@ -1,8 +1,9 @@
 ﻿# ★【1.0.89 · Docs/38 §十四 · F5 同族】包目录名原先写死成 421769c5-…_y0tg80em3rma2（3b11f69 改名之前的家族）
 #   ⇒ 改名后每次都在 ReadAllLines 抛"找不到文件"。改成从已装包反查，与 collect-evidence.ps1 同一口径。
-$pkg = Get-AppxPackage | Where-Object { ($_.Name -like "*ClashUWP*") -and ($_.Name -notlike "*.Cli") } |
+# ★ 包身份仍是商店预留的 8B8CC4F4.ClashUWP（产品名才是 Nekovia），两个都认。
+$pkg = Get-AppxPackage | Where-Object { ($_.Name -in @("8B8CC4F4.ClashUWP", "8B8CC4F4.Nekovia")) -and ($_.Name -notlike "*.Cli") } |
        Sort-Object Version -Descending | Select-Object -First 1
-if ($null -eq $pkg) { Write-Error "没找到已装的 ClashUWP 主应用包（按 *ClashUWP* 且非 *.Cli 反查）"; exit 1 }
+if ($null -eq $pkg) { Write-Error "没找到已装的主应用包（按 8B8CC4F4.ClashUWP / 8B8CC4F4.Nekovia 且非 *.Cli 反查）"; exit 1 }
 $p = Join-Path $env:LOCALAPPDATA ("Packages\" + $pkg.PackageFamilyName + "\LocalState\config.yaml")
 if (-not (Test-Path -LiteralPath $p)) { Write-Error "config.yaml 不存在：$p"; exit 1 }
 $lines = [System.IO.File]::ReadAllLines($p)

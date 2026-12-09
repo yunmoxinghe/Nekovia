@@ -56,7 +56,7 @@ namespace Windows.Storage
     }
 }
 
-namespace ClashUWP.Vpn
+namespace Nekovia.Vpn
 {
     // ★【1.0.133】记账式日志桩：本夹具要断言"缺键不出声、认不出才出声"（SettingsParse 与
     //   SubscriptionAutoPolicy.NormalizeHours 的出声边界），吞掉的桩等于把纪律写成不可测。
@@ -98,7 +98,7 @@ namespace Windows.Foundation.Metadata
     }
 }
 
-namespace ClashUWP.Backend
+namespace Nekovia.Backend
 {
     internal static class LocalState
     {
@@ -122,7 +122,7 @@ namespace ClashUWP.Backend
     /// ★【1.0.141】<c>LocalSettings.cs</c> 引用了 <c>SubscriptionManager</c> 的三个键名常量
     /// （通知标题回填与自动更新档位）。产品那份带 WinRT（<c>VpnProfileSetup</c>），link 不进来，
     /// 所以夹具只镜像这三个<b>字符串常量</b>。这不是第二个真相源：
-    /// 值必须与 <c>ClashUWP\Backend\SubscriptionManager.cs</c> 里的 <c>const</c> 逐字一致；
+    /// 值必须与 <c>Nekovia\Backend\SubscriptionManager.cs</c> 里的 <c>const</c> 逐字一致；
     /// 一旦那边改名，这里编译不出错但测试语义会漂 —— 所以那边注释也指回这里。
     /// </summary>
     internal static class SubscriptionManager

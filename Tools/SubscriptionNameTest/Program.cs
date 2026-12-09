@@ -1,5 +1,5 @@
 // 订阅显示名离线夹具（Docs/25 §1.6 / §2.5）。
-// 直接编译 ../../ClashUWP/Backend/SubscriptionName.cs，
+// 直接编译 ../../Nekovia/Backend/SubscriptionName.cs，
 // 覆盖：真机实测头、Profile-Title（明文/base64/url-safe）、filename*/filename、
 // 优先级、中文与引号、后缀剥离、空白/控制字符收敛、限长、畸形输入。
 // 用法：dotnet run --project Tools/SubscriptionNameTest
@@ -7,7 +7,7 @@ using System;
 using System.Net.Http;
 using System.Text;
 
-using ClashUWP.Backend;
+using Nekovia.Backend;
 
 internal static class Program
 {

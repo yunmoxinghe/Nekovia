@@ -1,4 +1,4 @@
-module clashuwp/mihomo-bridge
+module nekovia/mihomo-bridge
 
 go 1.26.0
 

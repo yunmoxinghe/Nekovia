@@ -1,9 +1,9 @@
 // IpPacket 校验和离线夹具（Docs/22 §4.7）。
 // 独立实现 RFC 1071 与 IPv4/IPv6 伪头，对拍 IpPacket.FixChecksums 与
-// IsNonUnicastDestination；直接编译 ../../ClashUWP.Vpn/IpPacket.cs（产品源文件）。
+// IsNonUnicastDestination；直接编译 ../../Nekovia.Vpn/IpPacket.cs（产品源文件）。
 // 用法：dotnet run --project Tools/IpPacketChecksumTest
 using System;
-using ClashUWP.Vpn;
+using Nekovia.Vpn;
 
 internal static class Program
 {

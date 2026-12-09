@@ -1,0 +1,33 @@
+# Nekovia 审核用测试订阅（自包含，不依赖任何外部服务器）
+#
+# 用途：让 Microsoft Store 认证人员在不使用真实机场订阅、不需要任何测试凭据的前提下，
+#       完整走通「建/重建 profile → 连接 → 断开 → 删除 profile」四条路径。
+#
+# 原理：
+#   · `proxies` 里必须至少有一条条目，否则应用会按「配置无任何可用出站」拒绝拨号
+#     （判据见 Nekovia/Vpn/KernelConfig.cs 的 ReasonIfNoOutbound）。
+#     下面这条 TEST-PLACEHOLDER 只用于满足这个结构判据，永远不会被选中。
+#   · `rules` 只有一条 MATCH,DIRECT：所有流量都走内核内置的 DIRECT 出站，
+#     不经过任何代理服务器，因此不需要外网代理、不需要订阅、也不向任何第三方发数据。
+#   · 隧道本身仍由 Windows VPN 平台正常建立（连接/断开/profile 生命周期都是真的），
+#     认证人员可以照常验证系统 VPN 条目、盾标、通知与删除后的残留。
+#
+# 这不是产品功能的一部分，也不随应用分发；它只是给审核用的一份静态配置。
+
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+ipv6: false
+
+external-controller: 127.0.0.1:9090
+
+proxies:
+  # 仅占位，满足“至少一条出站”的结构判据；规则不会命中它。
+  - { name: TEST-PLACEHOLDER, type: socks5, server: 127.0.0.1, port: 9 }
+
+proxy-groups:
+  - { name: TEST-DIRECT, type: select, proxies: [DIRECT] }
+
+rules:
+  - MATCH,DIRECT

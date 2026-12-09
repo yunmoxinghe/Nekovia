@@ -1570,7 +1570,7 @@ HTTP 端点:
     const uint BM_CLICK = 0x00F5;
 
     // ---- 窗口检测: 证明"页面真的显示出来了" ----
-    // UWP 窗口通常由 ApplicationFrameHost 托管, 所以 ClashUWP.exe 自身可能没有可见窗口。
+    // UWP 窗口通常由 ApplicationFrameHost 托管, 所以 Nekovia.exe 自身可能没有可见窗口。
     delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
     [DllImport("user32.dll")]
     static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);

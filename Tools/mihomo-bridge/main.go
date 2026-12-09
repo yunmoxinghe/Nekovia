@@ -1,5 +1,5 @@
 // Package main 是 mihomo 桥接层的 c-shared 导出面（C ABI），
-// 供 ClashUWP VPN 插件（C# P/Invoke）调用。
+// 供 Nekovia VPN 插件（C# P/Invoke）调用。
 package main
 
 /*
@@ -11,7 +11,7 @@ import (
 	"sync"
 	"unsafe"
 
-	"clashuwp/mihomo-bridge/bridge"
+	"nekovia/mihomo-bridge/bridge"
 )
 
 func main() {}

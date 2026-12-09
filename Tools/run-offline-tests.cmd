@@ -1,5 +1,5 @@
 @echo off
-rem ClashUWP offline regression tests (no network, no deployment).
+rem Nekovia offline regression tests (no network, no deployment).
 rem Runs the two source-linked harnesses: IpPacket checksum (G7) + DnsConfig (1.0.40).
 setlocal
 cd /d "%~dp0.."

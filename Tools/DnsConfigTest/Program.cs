@@ -1,9 +1,9 @@
 // DnsConfig 离线夹具（Docs/23 §4/§6）。
-// 直接编译 ../../ClashUWP.Vpn/DnsConfig.cs、LocalSettings.cs、VpnPluginConfig.cs，
+// 直接编译 ../../Nekovia.Vpn/DnsConfig.cs、LocalSettings.cs、VpnPluginConfig.cs，
 // 覆盖：解析/拒绝原因、逐键校验矩阵、假 IP 池派生值、v6 前缀归一、模板往返。
 // 用法：dotnet run --project Tools/DnsConfigTest
 using System;
-using ClashUWP.Vpn;
+using Nekovia.Vpn;
 
 internal static class Program
 {

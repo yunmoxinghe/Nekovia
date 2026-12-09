@@ -11,14 +11,14 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 
-using ClashUWP.Backend;
-using ClashUWP.Backend.Mihomo;
-using ClashUWP.Frontend;
-using ClashUWP.Vpn;
+using Nekovia.Backend;
+using Nekovia.Backend.Mihomo;
+using Nekovia.Frontend;
+using Nekovia.Vpn;
 
-using Kind = ClashUWP.Backend.SelectionReplayPolicy.Kind;
-using Stage = ClashUWP.Backend.ConfigApplyPolicy.ApplyStage;
-using Act = ClashUWP.Backend.ConfigApplyPolicy.NextAction;
+using Kind = Nekovia.Backend.SelectionReplayPolicy.Kind;
+using Stage = Nekovia.Backend.ConfigApplyPolicy.ApplyStage;
+using Act = Nekovia.Backend.ConfigApplyPolicy.NextAction;
 
 internal static class Program
 {
@@ -92,7 +92,7 @@ internal static class Program
         // ★【当前批次】G6 · 订阅定时自动更新：默认关、到点就动手（1.0.122 对齐 Verge，
         //   不再有"会话中不动手"这一项）、失败必须退避。
         SubscriptionAutoShapes();
-        // ★【当前批次】通知点击的落点：clashuwp://open / disconnect?n= 必须在被当成
+        // ★【当前批次】通知点击的落点：nekovia://open / disconnect?n= 必须在被当成
         //   "不认识的协议"之前分流出去 —— 这一条错了就是"点了通知没反应"。
         ToastActionShapes();
 
@@ -2614,20 +2614,20 @@ internal static class Program
               SubscriptionAutoPolicy.IntervalMinutes[0] == SubscriptionAutoPolicy.Off &&
               SubscriptionAutoPolicy.Label(SubscriptionAutoPolicy.Off) == "关闭");
 
-        ClashUWP.Vpn.RollingLog.Clear();
+        Nekovia.Vpn.RollingLog.Clear();
         int junk = SubscriptionAutoPolicy.NormalizeMinutes("abc", "appsettings");
         int onWhitelist = SubscriptionAutoPolicy.NormalizeMinutes("720", "appsettings");
         Check("1.0.156 NormalizeMinutes 认不出/不在档位 → 出声一行；在白名单 → 不出声",
               junk == SubscriptionAutoPolicy.Off && onWhitelist == 720 &&
-              ClashUWP.Vpn.RollingLog.Count("appsettings", "subAutoMinutes") == 1,
-              "行数=" + ClashUWP.Vpn.RollingLog.Count("appsettings", "subAutoMinutes"));
+              Nekovia.Vpn.RollingLog.Count("appsettings", "subAutoMinutes") == 1,
+              "行数=" + Nekovia.Vpn.RollingLog.Count("appsettings", "subAutoMinutes"));
 
-        ClashUWP.Vpn.RollingLog.Clear();
+        Nekovia.Vpn.RollingLog.Clear();
         int empty = SubscriptionAutoPolicy.NormalizeMinutes("", "appsettings");
         Check("1.0.133 空值（没表过态）→ 关，且不出声",
               empty == SubscriptionAutoPolicy.Off &&
-              ClashUWP.Vpn.RollingLog.Lines.Count == 0,
-              "记了 " + ClashUWP.Vpn.RollingLog.Lines.Count + " 行");
+              Nekovia.Vpn.RollingLog.Lines.Count == 0,
+              "记了 " + Nekovia.Vpn.RollingLog.Lines.Count + " 行");
 
         // ★【1.0.156】旧键兼容读入：已装机 settings.txt 里的 subAutoHours 必须还原成
         //   同一个档位（6 小时还是 6 小时），绝不许因为"15 分钟档新增"而变成别的档。
@@ -2646,9 +2646,9 @@ internal static class Program
               SubscriptionAutoPolicy.ResolveStored(0, null, 1, "6", null) == 360 &&
               SubscriptionAutoPolicy.ResolveStored(0, null, 0, null, null) == 0);
         Check("1.0.156 LastLineOf 取最后一次出现的行号（大小写不敏感、跳过注释/空行）",
-              ClashUWP.Vpn.SettingsParse.LastLineOf(
+              Nekovia.Vpn.SettingsParse.LastLineOf(
                   "# subAutoMinutes=15\nsubAutoMinutes=360\n\nSubAutoMinutes=15\n", "subAutoMinutes") == 4 &&
-              ClashUWP.Vpn.SettingsParse.LastLineOf("no such key\n", "subAutoMinutes") == 0);
+              Nekovia.Vpn.SettingsParse.LastLineOf("no such key\n", "subAutoMinutes") == 0);
 
         // ② ★★【1.0.122 · 口径换了】连着 VPN 也照样动手：判据里再没有"会话"这一项。
         //   现读 clash-verge-rev：自动与手动是同一个 feat::update_profile（timer.rs 到点只调它），
@@ -2736,7 +2736,7 @@ internal static class Program
     // ── ★【1.0.122 · 通知点击的落点】────────────────────────────────────
 
     /// <summary>
-    /// 状态通知的两条点击（正文 <c>clashuwp://open</c>、按钮 <c>clashuwp://disconnect?n=…</c>）
+    /// 状态通知的两条点击（正文 <c>nekovia://open</c>、按钮 <c>nekovia://disconnect?n=…</c>）
     /// 必须被认成"动作"，且<b>不许</b>把订阅导入截走。
     /// ★ 为什么这一组判据值得离线钉：装机上"点了通知没反应"和"点了通知导入被吞了"
     ///   是同一种症状，只有分流顺序本身能在没有设备的情况下钉死。
@@ -2744,41 +2744,41 @@ internal static class Program
     private static void ToastActionShapes()
     {
         // ① 正文点击 = open，不带凭据
-        var open = SubscriptionProtocol.TryParseAppAction("clashuwp://open");
-        Check("通知: clashuwp://open 认成 open 动作（无凭据）",
+        var open = SubscriptionProtocol.TryParseAppAction("nekovia://open");
+        Check("通知: nekovia://open 认成 open 动作（无凭据）",
               open != null && open.Value.Name == "open" && !open.Value.IsDisconnect && open.Value.Nonce == "",
               open?.ToString() ?? "null");
 
         // ② 按钮点击 = disconnect + ?n= 那串凭据
-        var disc = SubscriptionProtocol.TryParseAppAction("clashuwp://disconnect?n=a1b2c3d4e5f60718");
-        Check("通知: clashuwp://disconnect?n=… 认成 disconnect 且带出凭据",
+        var disc = SubscriptionProtocol.TryParseAppAction("nekovia://disconnect?n=a1b2c3d4e5f60718");
+        Check("通知: nekovia://disconnect?n=… 认成 disconnect 且带出凭据",
               disc != null && disc.Value.IsDisconnect &&
               disc.Value.Nonce == "a1b2c3d4e5f60718",
               disc?.ToString() ?? "null");
 
         // ③ ★★ 分流顺序的代价：TryParse 认不了这两个 URI。
-        //   前台若先跑 TryParse，点击会被记成"clashuwp:// 里没有 url 参数"然后整条返回，
+        //   前台若先跑 TryParse，点击会被记成"nekovia:// 里没有 url 参数"然后整条返回，
         //   窗口不会动 —— 这就是"点了没反应"的形状。这条判据钉的是顺序不能反。
         Check("通知: ★ TryParse 认不了动作 URI（所以动作必须排在它前面分流）",
-              !SubscriptionProtocol.TryParse("clashuwp://open").Ok &&
-              !SubscriptionProtocol.TryParse("clashuwp://disconnect?n=abc").Ok);
+              !SubscriptionProtocol.TryParse("nekovia://open").Ok &&
+              !SubscriptionProtocol.TryParse("nekovia://disconnect?n=abc").Ok);
 
         // ④ 带 url / u 参数的是导入，不许被截走
         var imp = SubscriptionProtocol.TryParseAppAction(
-            "clashuwp://subscribe?url=https%3A%2F%2Fexample.com%2Fsub");
-        Check("通知: 带 url 参数的 clashuwp:// 不当动作（留给导入）",
+            "nekovia://subscribe?url=https%3A%2F%2Fexample.com%2Fsub");
+        Check("通知: 带 url 参数的 nekovia:// 不当动作（留给导入）",
               imp == null &&
               SubscriptionProtocol.TryParse(
-                  "clashuwp://subscribe?url=https%3A%2F%2Fexample.com%2Fsub").Ok);
+                  "nekovia://subscribe?url=https%3A%2F%2Fexample.com%2Fsub").Ok);
         Check("通知: 带 u 参数的别名同样不当动作",
-              SubscriptionProtocol.TryParseAppAction("clashuwp://open?u=https%3A%2F%2Fa.com%2Fb") == null);
+              SubscriptionProtocol.TryParseAppAction("nekovia://open?u=https%3A%2F%2Fa.com%2Fb") == null);
 
         // ⑤ 只认这两个词：别的动作词、别的 scheme 一律 null
-        Check("通知: 认识之外的动作词一律 null（clashuwp://fetch / settings / 空 host）",
-              SubscriptionProtocol.TryParseAppAction("clashuwp://fetch") == null &&
-              SubscriptionProtocol.TryParseAppAction("clashuwp://settings") == null &&
-              SubscriptionProtocol.TryParseAppAction("clashuwp://") == null);
-        Check("通知: 不是 clashuwp 的一律 null（含 clash:// 那一族与裸 URL）",
+        Check("通知: 认识之外的动作词一律 null（nekovia://fetch / settings / 空 host）",
+              SubscriptionProtocol.TryParseAppAction("nekovia://fetch") == null &&
+              SubscriptionProtocol.TryParseAppAction("nekovia://settings") == null &&
+              SubscriptionProtocol.TryParseAppAction("nekovia://") == null);
+        Check("通知: 不是 nekovia 的一律 null（含 clash:// 那一族与裸 URL）",
               SubscriptionProtocol.TryParseAppAction(
                   "clash://install-config?url=https%3A%2F%2Fexample.com%2Fsub") == null &&
               SubscriptionProtocol.TryParseAppAction("https://example.com/sub") == null &&
@@ -2792,8 +2792,8 @@ internal static class Program
             _ = SubscriptionProtocol.TryParseAppAction("");
             _ = SubscriptionProtocol.TryParseAppAction("   ");
             _ = SubscriptionProtocol.TryParseAppAction("::::");
-            _ = SubscriptionProtocol.TryParseAppAction("clashuwp://disconnect?n=%E4%B8%AD");
-            _ = SubscriptionProtocol.TryParseAppAction("clashuwp://open#frag");
+            _ = SubscriptionProtocol.TryParseAppAction("nekovia://disconnect?n=%E4%B8%AD");
+            _ = SubscriptionProtocol.TryParseAppAction("nekovia://open#frag");
         }
         catch (Exception ex)
         {
@@ -2804,8 +2804,8 @@ internal static class Program
 
         // ⑦ 动作词大小写不敏感（界面文案以后可能写成 Open），凭据大小写<b>敏感</b>
         Check("通知: 动作词认大小写不敏感，凭据串原样取出（比对在 StatusToast 侧）",
-              SubscriptionProtocol.TryParseAppAction("CLASHUWP://Open") is { Name: "open" } &&
-              SubscriptionProtocol.TryParseAppAction("clashuwp://DISCONNECT?n=AbC") is
+              SubscriptionProtocol.TryParseAppAction("NEKOVIA://Open") is { Name: "open" } &&
+              SubscriptionProtocol.TryParseAppAction("nekovia://DISCONNECT?n=AbC") is
                   { IsDisconnect: true } a2 && a2.Nonce == "AbC");
     }
 
@@ -3116,7 +3116,7 @@ internal static class Program
 
     private static void PlatformGapShapes138()
     {
-        const string selfPfn = "ClashUWP_qv6l5m2krxkp0";
+        const string selfPfn = "Nekovia_qv6l5m2krxkp0";
 
         // ── ① filterApps 的条目判据（VpnFilterSpec.ParseApps）───────────────
         //   ★ 这一份语法被两处共用：VpnTrafficFilter 的 app 条目与
@@ -3379,12 +3379,12 @@ internal static class Program
         //   （含第二个 <Application Id="VpnHost"> 与 AppListEntry="none"），按原文 Contains
         //   判会假绿 —— 这条陷阱 Docs/47 §九 记过一次，这次是它自己咬上来。
         string manifest = StripXmlComments(
-            ReadRepoFile(System.IO.Path.Combine("ClashUWP", "Package.appxmanifest")));
+            ReadRepoFile(System.IO.Path.Combine("Nekovia", "Package.appxmanifest")));
         Check("1.0.138 ★ ForegroundActivation.AppEntryId 与清单里带 UI 的入口逐字相同" +
               "（ActivateForeground 第一参是 packageRelativeAppId，不是 URI）",
               manifest.Length > 0 &&
               manifest.Contains("<Application Id=\"" + ForegroundActivation.AppEntryId + "\""),
-              manifest.Length == 0 ? "读不到 ClashUWP/Package.appxmanifest" :
+              manifest.Length == 0 ? "读不到 Nekovia/Package.appxmanifest" :
                                      "AppEntryId=" + ForegroundActivation.AppEntryId);
         Check("1.0.138 那个 Id 不是无头宿主入口（拉错入口 = 界面弹不出来，插件侧等到超时）",
               ForegroundActivation.AppEntryId != HostArgs.VpnHostApplicationId);
@@ -3409,8 +3409,8 @@ internal static class Program
               " 0x80080204）且 EntryPoint 与 Package 级 ActivatableClassId 逐字相同",
               vpnHostAt > 0 && bgTaskAt > vpnHostAt &&
               manifest.Contains("Executable=\"$targetnametoken$.exe\"") &&
-              manifest.Contains("EntryPoint=\"ClashUWP.Vpn.VpnBackgroundTask\"") &&
-              manifest.Contains("ActivatableClassId=\"ClashUWP.Vpn.VpnBackgroundTask\""),
+              manifest.Contains("EntryPoint=\"Nekovia.Vpn.VpnBackgroundTask\"") &&
+              manifest.Contains("ActivatableClassId=\"Nekovia.Vpn.VpnBackgroundTask\""),
               "两处字符串必须一字不差，平台是纯清单驱动 LoadLibrary 取激活工厂");
 
         // ★【2026-11-11】这条守卫与入口形状无关，两种形状下都对，别因为回到臂 C 就删它：
@@ -3418,13 +3418,13 @@ internal static class Program
         //   Role=Plugin + Pid 就是本进程自己，QuitForUpdate 第③段若照旧 OpenProcess 等它退出，
         //   等到的是自己 ⇒ "断开并完全退出"永远回"宿主仍在运行"，更新入口被自己堵死。
         string quitSrc = ReadRepoFile(
-            System.IO.Path.Combine("ClashUWP", "Backend", "QuitForUpdate.cs")) ?? "";
+            System.IO.Path.Combine("Nekovia", "Backend", "QuitForUpdate.cs")) ?? "";
         Check("2026-11-11 QuitForUpdate ③ 段：宿主 pid 等于本进程时按\"无外部宿主\"放行" +
               "（单入口形态下插件活在 UI 进程里，等它就是等自己）",
               quitSrc.Contains("pid == Environment.ProcessId") &&
               quitSrc.IndexOf("pid == Environment.ProcessId", StringComparison.Ordinal) <
               quitSrc.IndexOf("ProbeHost(pid)", StringComparison.Ordinal),
-              quitSrc.Length == 0 ? "读不到 ClashUWP/Backend/QuitForUpdate.cs"
+              quitSrc.Length == 0 ? "读不到 Nekovia/Backend/QuitForUpdate.cs"
                                   : "守卫在 ③ 段 OpenProcess 轮询之前");
 
         // ── ★【2026-11-11 · Docs/91 §五 A】宿主自己退：三处顺序都是判据，写反了不报错 ──
@@ -3434,7 +3434,7 @@ internal static class Program
               quitSrc.Contains("UpdateRecovery.MarkQuitRequested()") &&
               quitSrc.IndexOf("MarkQuitRequested", StringComparison.Ordinal) <
               quitSrc.IndexOf("EnsureTornDownAsync", StringComparison.Ordinal),
-              quitSrc.Length == 0 ? "读不到 ClashUWP/Backend/QuitForUpdate.cs" : "顺序已核");
+              quitSrc.Length == 0 ? "读不到 Nekovia/Backend/QuitForUpdate.cs" : "顺序已核");
 
         //   ② 删除权归<b>读取方</b>。UI 在 finally 里删会输给时序：① 段的"收到尾"判据是
         //      连续两轮非 Connected，而 Disconnecting 也算非 Connected ⇒ 那一刻插件的
@@ -3446,13 +3446,13 @@ internal static class Program
 
         //   ③ 退出必须排在 Complete <b>之后</b>，且只能在主线程上调（App.cs:162-164 的顺序教训）。
         string bgtaskSrc = ReadRepoFile(
-            System.IO.Path.Combine("ClashUWP", "Vpn", "VpnBackgroundTask.cs")) ?? "";
+            System.IO.Path.Combine("Nekovia", "Vpn", "VpnBackgroundTask.cs")) ?? "";
         Check("2026-11-11 §五 A：先 Complete 全部 deferral，再检查退出请求" +
               "（反过来平台把这拍记成\"任务被外部终止\"）",
               bgtaskSrc.Contains("ExitHostIfQuitRequested(why)") &&
               bgtaskSrc.IndexOf("d.Complete()", StringComparison.Ordinal) <
               bgtaskSrc.IndexOf("ExitHostIfQuitRequested(why)", StringComparison.Ordinal),
-              bgtaskSrc.Length == 0 ? "读不到 ClashUWP/Vpn/VpnBackgroundTask.cs" : "顺序已核");
+              bgtaskSrc.Length == 0 ? "读不到 Nekovia/Vpn/VpnBackgroundTask.cs" : "顺序已核");
 
         Check("2026-11-11 §五 A：Exit 经主线程调度，绝不在平台回调线程上直接调" +
               "（官方对 CoreApplication.Exit 的限制，且 Window/Application.Current 带线程亲和）",
@@ -3684,7 +3684,7 @@ internal static class Program
     // ── 【1.0.140 · Docs/82 §三.2】会话词表：谁算会话、读不出算什么 ────────
     //
     // 【这一组为什么值得单独钉】"有没有会话"这一句原本抄在 VpnProfileSetup 的六处循环里，
-    //   其中五处写的是 <c>if (name is "ClashUWP-Probe" or "ClashUWP-Dataface") continue;</c>。
+    //   其中五处写的是 <c>if (name is "Nekovia-Probe" or "Nekovia-Dataface") continue;</c>。
     //   那行的本意是"探测条目不是用户条目，别把它算进归属/显示"，但它顺手把"它此刻是不是那条
     //   活会话"也跳掉了 —— 而探测条目<b>真的会拨号</b>（StartupProbes 建完就 ConnectProfileAsync）。
     //   于是探针在飞的那几十秒里，全局写入闸回"干净"，订阅/基础条目的 Add·Update 就落在
@@ -3696,27 +3696,27 @@ internal static class Program
         // ① 本批的实质变化：探测条目自己挂着会话 ⇒ 必须算会话。
         SessionScan probeLive = SessionVocabulary.Scan(new[]
         {
-            new ProfileReading("ClashUWP-Probe", "Connected", true),
+            new ProfileReading("Nekovia-Probe", "Connected", true),
         });
         Check("会话词表: 探测条目 Connected ⇒ 算会话（旧写法按名字 continue，写入闸在这种时刻判'干净'）",
               probeLive.HasLiveSession && probeLive.Live.Count == 1 &&
-              probeLive.Live[0] == "[ClashUWP-Probe] 状态=Connected",
+              probeLive.Live[0] == "[Nekovia-Probe] 状态=Connected",
               string.Join("、", probeLive.Live));
 
         // ② 另一半：探针在 Connecting（拨号在路上）同样算 —— 官方那把尺子是两个态。
         SessionScan probeConnecting = SessionVocabulary.Scan(new[]
         {
-            new ProfileReading("ClashUWP-Dataface", "Connecting", true),
+            new ProfileReading("Nekovia-Dataface", "Connecting", true),
         });
         Check("会话词表: Dataface 探针 Connecting ⇒ 同样算会话（Connecting 是拨号在路上的那个态）",
               probeConnecting.HasLiveSession &&
-              probeConnecting.Proof("").Contains("ClashUWP-Dataface"),
+              probeConnecting.Proof("").Contains("Nekovia-Dataface"),
               probeConnecting.Proof(""));
 
         // ③ 但"探针存在"本身不等于会话：Disconnected 的残留条目不该把对账永久锁死。
         SessionScan probeIdle = SessionVocabulary.Scan(new[]
         {
-            new ProfileReading("ClashUWP-Probe", "Disconnected", true),
+            new ProfileReading("Nekovia-Probe", "Disconnected", true),
             new ProfileReading("星链机场", "Disconnected", true),
         });
         Check("会话词表: 断开态的探测条目不算会话（收紧判据不许把对账锁死）",
@@ -3736,7 +3736,7 @@ internal static class Program
         SessionScan poisoned = SessionVocabulary.Scan(new[]
         {
             new ProfileReading("星链机场", SessionVocabulary.Unreadable, true),
-            new ProfileReading("ClashUWP", "Disconnected", true),
+            new ProfileReading("Nekovia", "Disconnected", true),
         });
         string poisonedProof = poisoned.Proof("默认路由在「TP-LINK_81D1」");
         Check("会话词表: 状态读不出 ⇒ 不判成会话（否则本机那条中毒条目永久锁死对账）",
@@ -3754,7 +3754,7 @@ internal static class Program
         // ⑥ 三态里的"干净"那一档：措辞逐字保持 1.0.139 及以前的形状。
         SessionScan clean = SessionVocabulary.Scan(new[]
         {
-            new ProfileReading("ClashUWP", "Disconnected", true),
+            new ProfileReading("Nekovia", "Disconnected", true),
         });
         Check("会话词表: 干净 ⇒ 判据句逐字是旧措辞（历史证据与 Contains 读者都对得上）",
               !clean.HasLiveSession && clean.UnreadableNames.Count == 0 &&
@@ -3764,7 +3764,7 @@ internal static class Program
 
         // ⑦ 有会话那一档的措辞同样是旧的原话（"本包 [名字] 状态=X"）。
         Check("会话词表: 有会话 ⇒ 判据句是旧原话『本包 [名字] 状态=X』",
-              probeLive.Proof("") == "本包 [ClashUWP-Probe] 状态=Connected",
+              probeLive.Proof("") == "本包 [Nekovia-Probe] 状态=Connected",
               probeLive.Proof(""));
 
         // ⑧ 会话态词表本身：只有平台明写的两个态算会话。
@@ -3777,9 +3777,9 @@ internal static class Program
 
         // ⑨ 探测名字表只服务"归属/显示"那一维：这里判名字，不参与会话判定。
         Check("会话词表: 两个探测名字都认，用户条目与空名都不认",
-              SessionVocabulary.IsProbeName("ClashUWP-Probe") &&
-              SessionVocabulary.IsProbeName("ClashUWP-Dataface") &&
-              !SessionVocabulary.IsProbeName("ClashUWP") &&
+              SessionVocabulary.IsProbeName("Nekovia-Probe") &&
+              SessionVocabulary.IsProbeName("Nekovia-Dataface") &&
+              !SessionVocabulary.IsProbeName("Nekovia") &&
               !SessionVocabulary.IsProbeName("星链机场") &&
               !SessionVocabulary.IsProbeName(null),
               "名字表");
@@ -3789,11 +3789,11 @@ internal static class Program
         SessionScan twoLive = SessionVocabulary.Scan(new[]
         {
             new ProfileReading("星链机场", "Connected", true),
-            new ProfileReading("ClashUWP-Probe", "Connecting", true),
+            new ProfileReading("Nekovia-Probe", "Connecting", true),
         });
         Check("会话词表: 出现多条活会话时全部点名（旧写法遇到第一条就 return，第二条隐形）",
               twoLive.HasLiveSession && twoLive.Live.Count == 2 &&
-              twoLive.Proof("") == "本包 [星链机场] 状态=Connected、[ClashUWP-Probe] 状态=Connecting",
+              twoLive.Proof("") == "本包 [星链机场] 状态=Connected、[Nekovia-Probe] 状态=Connecting",
               twoLive.Proof(""));
 
         // ⑪ 空清单（一台干净机器 / 清单里一条本包条目都没有）必须落在"干净"那一档，
@@ -3823,7 +3823,7 @@ internal static class Program
             StatusChannel.MakeSubscription("sub-a", "星链机场", t0);
 
         StatusChannel.PlatformReading connected =
-            StatusChannel.ReadPlatform("Connected", "sub-a", "ClashUWP", true);
+            StatusChannel.ReadPlatform("Connected", "sub-a", "Nekovia", true);
 
         StatusChannel.Snapshot s1 = StatusChannel.Project(connected, null, sub, 1, t0, 1000, "e1");
         StatusChannel.Snapshot s1Dup = StatusChannel.Project(connected, null, sub, 1, t0, 1000, "e1");
@@ -3849,7 +3849,7 @@ internal static class Program
 
         // ④ 断连收敛：断开后不许还带着 Connected 的尾巴（订阅 id 必须清空、失败必须为空）。
         StatusChannel.PlatformReading disconnected =
-            StatusChannel.ReadPlatform("Disconnected", "sub-a", "ClashUWP", true);
+            StatusChannel.ReadPlatform("Disconnected", "sub-a", "Nekovia", true);
         StatusChannel.Snapshot sd =
             StatusChannel.Project(disconnected, null, sub, 3, t0, 2100, "e1");
         Check("状态通道: 断连后 Phase=Disconnected、且不再携带订阅 id",
@@ -3894,7 +3894,7 @@ internal static class Program
               missing.Failure.Category == StatusChannel.FailureCategory.NotConfigured &&
               missing.Failure.Action == StatusChannel.SuggestedAction.RecreateProfile);
         StatusChannel.PlatformReading unreadable =
-            StatusChannel.ReadPlatform("状态读不出", "", "ClashUWP", true);
+            StatusChannel.ReadPlatform("状态读不出", "", "Nekovia", true);
         Check("状态通道: 状态读不出 ⇒ Unknown + Unavailable + Retry（不猜成断开）",
               unreadable.Phase == StatusChannel.ConnectionPhase.Unknown &&
               unreadable.Quality == StatusChannel.DataQuality.Unavailable &&
@@ -4265,7 +4265,7 @@ internal static class Program
         StatusChannel.SubscriptionRef sub =
             StatusChannel.MakeSubscription("sub-a", "星链机场", t0);
         StatusChannel.PlatformReading connected =
-            StatusChannel.ReadPlatform("Connected", "sub-a", "ClashUWP", true);
+            StatusChannel.ReadPlatform("Connected", "sub-a", "Nekovia", true);
 
         // A 先开始读，B 后开始读 ⇒ B 的票更大（"开始顺序"）。
         long revA = StatusChannel.NextRevision();

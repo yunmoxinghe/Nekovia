@@ -6,6 +6,13 @@
 > ②凡是**关于本应用的事实**都带仓内现读出处（文件:行号）或装机一手日志；
 > ③**我不能替你决定的事**统一列在 §七，标了【待你定】的字段在拿到答案前不要提交。
 > 建文时间：2026-10-22 02:0x。装机版本 1.0.91.0。
+>
+> ★【2026-12-09 命名与身份订正】产品名统一为 **Nekovia**；商店一览、网站（仓库首页）、
+> 隐私政策都写 Nekovia。`ClashUWP` 只保留在两类地方：
+>   ① **Partner Center 预留的包身份** `8B8CC4F4.ClashUWP`（`Nekovia/Package.StoreAssociation.xml` 的
+>      `<MainPackageIdentityName>` / `<ReservedName>`；改它 = 上传按"无效的包族名"退回，Docs/90 §一）；
+>   ② 本篇里**已经发出**的工单/邮件原文与 2026-11 之前的实测记录——那是当时的事实，不改写。
+> 包身份、PFN（`8B8CC4F4.ClashUWP_4tjvwvefxrz66`）、LocalState 路径都由 ① 派生，不随产品改名。
 
 ---
 
@@ -30,7 +37,7 @@
 要么②你把 §二～§六 的文本贴进你自己的 Edge 里的 Partner Center 页面，我只管把文本和包准备好。
 **我不碰你的账号密码和 2FA**，这条没有商量余地。
 
-顺带一条**好消息**（现读 `ClashUWP/Package.StoreAssociation.xml`，23042 字节，未跟踪文件）：
+顺带一条**好消息**（现读 `Nekovia/Package.StoreAssociation.xml`，23042 字节，未跟踪文件）：
 
 ```
 <Publisher>CN=A19C62A9-1AA6-44AB-9F57-2DE6C380D9C9</Publisher>      ← 与 Package.appxmanifest:47 逐字相同
@@ -61,7 +68,7 @@
 > 本应用是 Clash/mihomo 协议的用户态客户端，不自带任何节点或加速服务，只连接**用户自己提供**的订阅与服务器。
 >
 > **networkingVpnProvider** —— 用来通过 Windows 内置 VPN 平台建立隧道，这是本应用的核心功能，也是唯一受支持的实现方式：
-> ① 包内实现 `IVpnPlugIn`（`ClashUWP/Vpn/ClashVpnPlugin.cs`），在 `Connect` 回调里用 `VpnChannel.StartWithTrafficFilterAsync`
+> ① 包内实现 `IVpnPlugIn`（`Nekovia/Vpn/ClashVpnPlugin.cs`），在 `Connect` 回调里用 `VpnChannel.StartWithTrafficFilterAsync`
 > 建立会话，由 mihomo 内核在用户态完成报文的封装/解封装（对应 `Encapsulate`/`Decapsulate`）；
 > ② 用 `VpnManagementAgent` + `VpnProfile` 在本机创建、更新、删除**属于本应用自己的** VPN profile，
 > 用户在界面点"连接/断开"时才调用 `ConnectProfileAsync`/`DisconnectProfile`，不做任何静默拨号；
@@ -81,7 +88,7 @@
 
 **英文版**（同一页可切语言时备用，逐段对应上面）：
 
-> ClashUWP is a user-mode client for the Clash/mihomo protocol. It ships no servers; it only connects to
+> Nekovia is a user-mode client for the Clash/mihomo protocol. It ships no servers; it only connects to
 > subscriptions and endpoints the user supplies.
 >
 > **networkingVpnProvider** — required for the app's core feature and is the only supported way to implement it:
@@ -120,14 +127,16 @@
 [为 MSI/EXE 应用导入和导出应用商店一览](https://learn.microsoft.com/zh-cn/windows/apps/publish/publish-your-app/msi/import-and-export-store-listings)、
 [将应用提交到 Microsoft Store（FAQ）](https://learn.microsoft.com/zh-cn/windows/apps/publish/faq/submit-your-app)。
 
-### 3.1 产品名称【待你定，见 §七-5】
+### 3.1 产品名称
 
-建议就填 `ClashUWP`（与预留名、清单 `DisplayName`（`Package.appxmanifest:53`）三者一致，官方 FAQ 也建议
-包与一览同名以免混淆）。
+填 **`Nekovia`**。产品名与包身份是两件事：商店一览/网站/隐私政策用 Nekovia，
+清单 `Identity/@Name` 仍是 Partner Center 预留的 `8B8CC4F4.ClashUWP`（不可改，见卷首订正）。
+清单里的用户可见名称是中文名 `猫猫隧隧`（`Package.appxmanifest` 的 `Properties/DisplayName` 与
+`Application/VisualElements/@DisplayName`），不是包身份。
 
-风险提示（我不替你决定）：名字里带 `Clash` 是第三方开源项目的名字，商店策略 11.2（内容与知识产权）
-要求名称必须是你原创或已获授权 —— [Microsoft Store 策略 7.16.1](https://learn.microsoft.com/zh-cn/windows/apps/publish/store-policy-archive/store-policy-7-16-1)。
-真要规避，可以叫 `云漠隧道`/`YunmoTunnel` 之类，描述里再写"兼容 Clash / mihomo 订阅"。
+★ 历史提示（2026-12-09 前的口径，已不适用）：当时建议产品名填 `ClashUWP`，并提示名字里带
+`Clash` 有商店策略 11.2 的知识产权风险。产品改名 Nekovia 后，商店一览名称不再使用该名字；
+"兼容 Clash / mihomo 订阅"只作为功能描述出现。
 
 ### 3.2 简短描述（Short description）
 
@@ -140,7 +149,7 @@
 ### 3.3 描述（必填，最多 10000 字符）★ 直接粘这一整段
 
 ```
-ClashUWP 是一个运行在 Windows 上的 Clash / mihomo 协议客户端。它把"代理"做成 Windows 原生 VPN 的样子：
+Nekovia 是一个运行在 Windows 上的 Clash / mihomo 协议客户端。它把"代理"做成 Windows 原生 VPN 的样子：
 用系统自带的 VPN 平台（Windows.Networking.Vpn）建立隧道，所以你在通知区能看到那枚盾标，
 在"设置 → 网络和 Internet → VPN"里能看到并管理本应用创建的连接，不需要管理员权限，也不需要安装第三方驱动。
 
@@ -160,7 +169,7 @@ ClashUWP 是一个运行在 Windows 上的 Clash / mihomo 协议客户端。它�
 
 【怎么用（第一次）】
 1) 打开应用，进入"订阅"页，把你的订阅 URL 粘贴进来并拉取；
-2) 拉取成功后为这份订阅"建/重建 profile"（这会在本机创建一个 ClashUWP 的 VPN 连接条目）；
+2) 拉取成功后为这份订阅"建/重建 profile"（这会在本机创建一个 Nekovia 的 VPN 连接条目）；
 3) 点"连接 VPN"。系统会弹出 VPN 连接确认，同意后隧道建立，通知区出现盾标；
 4) 想排查问题就点"诊断内核"，或在"设置 → 网络和 Internet → VPN"里看系统侧的条目。
 
@@ -312,16 +321,16 @@ clash:// 协议带入订阅链接
 3. **定价与可用市场**：默认建议 **免费**、市场全选或只选中国大陆。你定。
 4. **是否给审核员提供测试订阅**：给的话给哪一条、有效期多久；不给就要接受 §五-3 那种"只验界面"的路径，
    第一次提交可能因此被退回。
-5. **商店名是否保留 `ClashUWP`**：见 §3.1 的知识产权风险提示。
+5. **商店名**：已定为 `Nekovia`（2026-12-09）；包身份 `8B8CC4F4.ClashUWP` 是预留值，不随产品名改（§3.1）。
 
 ---
 
 ## 八、这一篇的可复核性
 
 - 登录卡点：§一 表 1–4 条，全部是本批浏览器工具的实际返回（快照、网络列表、`evaluate_script` 结果）。
-- 商店已保留：`ClashUWP/Package.StoreAssociation.xml` 首行区与末段（§一 引用），
+- 商店已保留：`Nekovia/Package.StoreAssociation.xml` 首行区与末段（§一 引用），
   与 `Package.appxmanifest:45-48`、`:53-54` 对得上。
-- 零遥测：本批在 `ClashUWP/**` 全量 grep `telemetry|Analytics|TrackManager|ApplicationInsights|WebSocket` 的
+- 零遥测：本批在 `Nekovia/**` 全量 grep `telemetry|Analytics|TrackManager|ApplicationInsights|WebSocket` 的
   实际命中清单（§四 表里列到具体行号），无匹配即无该依赖。
 - 官方规格数字：§三 开头那段的四条 learn 链接 + §六 那条 [App package requirements for MSIX app](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements)（含"商店会自动重签、不需要你提供 pfx"原文），均可点开核对。
 - 没做/没验的：**§二 那段受限能力文案是我按代码现读写的，没有经过任何微软渠道预沟通，批不批不在我手里**；
@@ -350,7 +359,7 @@ clash:// 协议带入订阅链接
 
 > Subject: Request for the account-level HeadlessAppBypass waiver (hidden secondary Application entry, VPN plugin host)
 >
-> Product: ClashUWP (appId 9NV6BMCQ21G1). Package identity: `8B8CC4F4.ClashUWP`, planned submission `1.0.106.0`, x64, MSIX.
+> Product: Nekovia (appId 9NV6BMCQ21G1). Package identity: `8B8CC4F4.ClashUWP`, planned submission `1.0.106.0`, x64, MSIX.
 >
 > We need to keep a **secondary** `<Application>` entry in our package manifest hidden from the Start menu via
 > `AppListEntry="none"`. The entry is not a user-launchable application: it is the activation host for the platform's
@@ -370,20 +379,20 @@ clash:// 协议带入订阅链接
 > Request: grant the account-level HeadlessAppBypass waiver for this developer account so that package acceptance
 > validation accepts the hidden secondary entry. If the waiver is not available for our account type, please tell us the
 > supported alternative; our fallback would be to remove `AppListEntry` and ship a Start-menu item named
-> "ClashUWP VPN 插件宿主" that does nothing when clicked, which we believe is worse for users.
+> "Nekovia VPN 插件宿主" that does nothing when clicked, which we believe is worse for users.
 >
 > Relevant capability: `networkingVpnProvider` (VPN plugin) — its submission-time justification is handled separately.
 
 ### 9.3 工单正文（中文对照，若选中文工单）
 
 主题：为开发者账号申请 HeadlessAppBypass 豁免（清单中次级 `<Application>` 入口需以 `AppListEntry="none"` 隐藏）
-产品：ClashUWP，appId `9NV6BMCQ21G1`，包身份 `8B8CC4F4.ClashUWP`，拟提交 `1.0.106.0` x64 MSIX。
+产品：Nekovia，appId `9NV6BMCQ21G1`，包身份 `8B8CC4F4.ClashUWP`，拟提交 `1.0.106.0` x64 MSIX。
 被隐藏的入口不是可启动应用，而是平台 `windows.backgroundTasks` / `vpnClient` 扩展点的激活宿主（我们的 VPN 协议插件），
 无 UI、用户点击无意义。该形状与微软官方 `UwpVpnPluginSample` 的清单逐字一致（sample 的第二个 `<Application Id="Plugin">`
 同样 `AppListEntry="none"` 并承载 `vpnClient` 任务）。主入口 `App` 可见、可正常启动、承载全部用户体验，
 策略 10.3 / 10.4.2 / 10.4.3 的可测可启动要求由主入口满足。请求：为本账号授予该豁免；
 若本账号类型不可得，请告知受支持的做法 —— 我们的退路是删掉 `AppListEntry`、发一条点击无反应的
-"ClashUWP VPN 插件宿主"开始菜单项，这对用户是更差的结果。
+"Nekovia VPN 插件宿主"开始菜单项，这对用户是更差的结果。
 
 ### 9.4 本篇这一节的可复核性
 
@@ -404,10 +413,11 @@ clash:// 协议带入订阅链接
 ### 10.1 邮件正文（英文，直接粘；storeops 是全球信箱，用英文）
 
 收件人：`storeops@microsoft.com`
-主题：`HeadlessAppBypass waiver request for product 9NV6BMCQ21G1 (ClashUWP)`
+主题：`HeadlessAppBypass waiver request for product 9NV6BMCQ21G1 (Nekovia)`
+（★ 若沿用 2026-11 的原邮件线程，对方看到的旧主题里写的是当时的名字 ClashUWP；正文以 Nekovia 为准。）
 
 > Store ID (12-character app ID): **9NV6BMCQ21G1**
-> Product: ClashUWP — Windows UWP/MSIX app, x64, free.
+> Product: Nekovia — Windows UWP/MSIX app, x64, free.
 > Package/Identity/Name: `8B8CC4F4.ClashUWP`
 > Package/Identity/Publisher: `CN=A19C62A9-1AA6-44AB-9F57-2DE6C380D9C9`
 > Package Family Name: `8B8CC4F4.ClashUWP_4tjvwvefxrz66`
@@ -441,7 +451,7 @@ clash:// 协议带入订阅链接
 > "App Management"). Replies there go to yunmoxinghe@outlook.com. Please feel free to consolidate the two.
 >
 > If the waiver is not available for this product, please tell us the supported alternative. Our fallback is to drop
-> `AppListEntry` and ship a Start-menu item named "ClashUWP VPN 插件宿主" that does nothing when clicked, which we
+> `AppListEntry` and ship a Start-menu item named "Nekovia VPN 插件宿主" that does nothing when clicked, which we
 > believe is worse for users.
 
 ### 10.2 要不要先上传一次做自查（§9.1 那步）
@@ -455,7 +465,12 @@ clash:// 协议带入订阅链接
 ### 10.3 本节的可复核性
 
 - T18 原文取法、T19/T20 的仓库与文件路径、逐字引文都在 [Docs/47 §四](47-唯一数据源-清单与进程实例模型-多实例与无头口径.md) 与 §十一。
-- **本节一手的部分**：身份五项（Store ID / Name / Publisher / PFN / PublisherDisplayName）已由你贴的 Partner Center「查看产品标识」页与 `ClashUWP/Package.appxmanifest:45-56` 逐字对上；`VpnHost` 与 `AppListEntry="none"` 的位置现读于同一文件 `:239`/`:248`。
+- **本节一手的部分**：身份五项以 `Nekovia/Package.StoreAssociation.xml` 与装机 `Get-AppxPackage` 为准 ——
+  Store ID `9NV6BMCQ21G1`、预留包身份 `8B8CC4F4.ClashUWP`、Publisher `CN=A19C62A9-1AA6-44AB-9F57-2DE6C380D9C9`、
+  PFN `8B8CC4F4.ClashUWP_4tjvwvefxrz66`、PublisherDisplayName `云漠星`。
+  ★ 源清单的 `Identity/@Publisher` 在**本机侧发**档里会是本地证书 Subject（例如 `CN=云漠星`），
+  出商店上传包时按 Docs/90 §四 临时换成上面的商店 Publisher；两格一起改、出完改回。
+  `VpnHost` 与 `AppListEntry="none"` 现读于 `Nekovia/Package.appxmanifest` 的 `VpnHost` 段（不写死行号，避免漂）。
 - **仍非一手的部分**：`storeops@microsoft.com` 在 2026 年是否仍受理、多久回、个人开发者拿不拿得到 —— 全部是别人账号的自述，我们自己 0 回音样本；工单类别（§9.2 用的 App Management）与 T19 推荐的 Account Management 不一致，**以页面实际类目为准**。
 
 ## 十一、reportapp@microsoft.com 回表（2026-11-05 当天有回音，★ 目前唯一一条我们自己走通的通道）
@@ -468,22 +483,23 @@ clash:// 协议带入订阅链接
 ### 11.1 补上的材料
 
 - **隐私政策已成文并托管**：[Docs/PrivacyPolicy.md](PrivacyPolicy.md)，推到公开仓库后 URL =
-  `https://github.com/yunmoxinghe/ClashUWP/blob/main/Docs/PrivacyPolicy.md`。
+  `https://github.com/yunmoxinghe/Nekovia/blob/main/Docs/PrivacyPolicy.md`。
   ★ 这一版**订正了旧口径**：Docs/42 §3.2 贴进"文本"框那 993 字写的是"网络请求只可能到达订阅宿主与订阅声明的代理服务器两类目标"—— 现读代码不成立，还漏了三类：连通性/健康探针（`HealthMonitor.cs:380-383`、`PhysicalNetworkProbe.cs:59-62`、`GracefulTeardown.cs:350-352`：223.5.5.5 / 119.29.29.29 / 114.114.114.114 / 223.6.6.6 / 119.28.28.28 / 8.8.8.8 / 1.1.1.1 / www.baidu.com 的 TCP 握手）、内核默认下发的 DoH 解析器（`KernelConfig.cs:264-265`：doh.pub、dns.alidns.com、223.5.5.5、223.6.6.6）、分组测速 URL（`MihomoController.cs:752`/`:1053`：`http://www.gstatic.com/generate_204`）。新版逐条列出并明写"这些都不是开发者运营的"，另加一张"谁能看到什么"表。
-- **支持联系方式**：`yunmoxinghe@outlook.com`（2026-11-05 定）。Developer Website 用仓库 `https://github.com/yunmoxinghe/ClashUWP`（公开，源码可核 §11.2 第 9 项里那些"零遥测"的说法）。
+- **支持联系方式**：`yunmoxinghe@outlook.com`（2026-11-05 定）。Developer Website 用仓库 `https://github.com/yunmoxinghe/Nekovia`（公开，源码可核 §11.2 第 9 项里那些"零遥测"的说法）。
 
 ### 11.2 回信正文（英文，直接粘；收件人保持原线程 reportapp@microsoft.com）
 
 主题沿用原线程：`RE: [EXTERNAL] HeadlessAppBypass waiver request for product 9NV6BMCQ21G1 (ClashUWP)`。
+（原线程主题里的 ClashUWP 是**当时名称**，保留以便对方按原线程检索；正文改用 Nekovia。）
 
 > Thank you for the fast reply. Here are the nine items.
 >
-> **1. App name:** ClashUWP
+> **1. App name:** Nekovia
 > **2. Store ID:** 9NV6BMCQ21G1
-> **3. Privacy Policy URL:** https://github.com/yunmoxinghe/ClashUWP/blob/main/Docs/PrivacyPolicy.md
+> **3. Privacy Policy URL:** https://github.com/yunmoxinghe/Nekovia/blob/main/Docs/PrivacyPolicy.md
 > (The English half is the second section of the same page; plain-text version:
-> https://raw.githubusercontent.com/yunmoxinghe/ClashUWP/main/Docs/PrivacyPolicy.md )
-> **4. Developer Website:** https://github.com/yunmoxinghe/ClashUWP — the public source repository of this app. I do
+> https://raw.githubusercontent.com/yunmoxinghe/Nekovia/main/Docs/PrivacyPolicy.md )
+> **4. Developer Website:** https://github.com/yunmoxinghe/Nekovia — the public source repository of this app. I do
 > not run a separate marketing site; the repository is what a reviewer or user would read in order to verify the claims
 > below.
 > **5. Support Contact:** yunmoxinghe@outlook.com
@@ -498,7 +514,7 @@ clash:// 协议带入订阅链接
 > Our manifest contains two `<Application>` entries, and only the **secondary** one is hidden.
 >
 > - `<Application Id="App">` is the primary entry: visible in the Start menu, launches normally, and carries the entire
->   user interface. Everything a reviewer or a user can do with ClashUWP is done through it, so Store policies 10.3,
+>   user interface. Everything a reviewer or a user can do with Nekovia is done through it, so Store policies 10.3,
 >   10.4.2 and 10.4.3 are satisfied by this entry alone.
 > - `<Application Id="VpnHost">` exists solely as the activation host for the platform extensibility point
 >   `windows.backgroundTasks` / `<uap:Task Type="vpnClient" />`, i.e. our VPN protocol plugin. It has no UI, contains no
@@ -524,7 +540,7 @@ clash:// 协议带入订阅链接
 > empower and inform users?**
 >
 > The control at stake is "every application in the package shows up as a launchable tile". In our case that control
-> buys the user nothing and actively misleads them: a second tile labelled "ClashUWP VPN plugin host" that does nothing
+> buys the user nothing and actively misleads them: a second tile labelled "Nekovia VPN plugin host" that does nothing
 > when clicked looks like a broken app, and most users would read it as two apps.
 >
 > What the user keeps regardless of the waiver:
@@ -581,11 +597,11 @@ clash:// 协议带入订阅链接
 
 ### 11.3 按下发送之前必须真做完的三件事（否则第 6 项是假话）
 
-1. **推送政策文件**：★ **2026-11-05 已完成** —— 提交 `5b620d4`（只含 `Docs/PrivacyPolicy.md` 一个文件），`origin/main` 已到该提交；`blob` 与 `raw` 两条 URL 匿名 `curl` 均 **200**，英文版在同一页内。⚠️ 本轮第一次 `git commit` 把索引里**先前已暂存**的 `ClashUWP/{Backend => Vpn}/ProcessLookupProbe.cs` 一起带了进去（裸 commit 提交的是索引），已 `git reset --soft HEAD~1` 撤回重做，改用 `git commit --only -- Docs/PrivacyPolicy.md`；那条 rename 现仍在暂存区未动。⇒ 教训：**工作区有大片在途改动时，提交新文件一律带 `--only <路径>`，并在 push 前看 `git show --stat`。** 政策 URL = `https://github.com/yunmoxinghe/ClashUWP/blob/main/Docs/PrivacyPolicy.md` 现在就是第 3 格能填的真链接。
+1. **推送政策文件**：★ **2026-11-05 已完成** —— 提交 `5b620d4`（只含 `Docs/PrivacyPolicy.md` 一个文件），`origin/main` 已到该提交；`blob` 与 `raw` 两条 URL 匿名 `curl` 均 **200**，英文版在同一页内。⚠️ 本轮第一次 `git commit` 把索引里**先前已暂存**的 `ClashUWP/{Backend => Vpn}/ProcessLookupProbe.cs` 一起带了进去（裸 commit 提交的是索引），已 `git reset --soft HEAD~1` 撤回重做，改用 `git commit --only -- Docs/PrivacyPolicy.md`；那条 rename 现仍在暂存区未动。⇒ 教训：**工作区有大片在途改动时，提交新文件一律带 `--only <路径>`，并在 push 前看 `git show --stat`。** 政策 URL = `https://github.com/yunmoxinghe/Nekovia/blob/main/Docs/PrivacyPolicy.md` 现在就是第 3 格能填的真链接。
 2. **隐私政策换分支**：★ **2026-11-05 实机订正点位** —— 那条带"是/否"单选和"网址"输入框的东西在**商店列表 → 隐私声明和自定义条款**这一页（截图实证：选了"是"之后"网址"变必填、红字"此项为必填项"），**不是**我先前说的"概览里的性质/属性行"；两处名字都像"属性"，我当时把它们合成一处了。Docs/42 §3.2 记的"当初贴 993 字文本"那一处若要一并核销，得另找它的入口，别默认这页填了 URL 那处就自动同步。
-   粘的值与九项表第 3 格**逐字一致**：`https://github.com/yunmoxinghe/ClashUWP/blob/main/Docs/PrivacyPolicy.md`（别带尾随空格；`raw.githubusercontent.com` 那条也通，但商店页是给人点开的，用 blob）。
+   粘的值与九项表第 3 格**逐字一致**：`https://github.com/yunmoxinghe/Nekovia/blob/main/Docs/PrivacyPolicy.md`（别带尾随空格；`raw.githubusercontent.com` 那条也通，但商店页是给人点开的，用 blob）。
    ⚠️ 这一步改的是已进审核的材料 —— 当前那次认证还在审（Docs/42 §一），要不要现在改这一份、还是等结果，归你定。
-3. **支持信息填上**：★ **2026-11-05 点位定死（官方页 + 用户实机两路）** —— 用户已把"商店列表"整页翻完，**该页没有支持信息块**；官方 [为 MSIX 应用创建应用提交](https://learn.microsoft.com/zh-cn/windows/apps/publish/publish-your-app/msix/create-app-submission) 的"**属性页**"字段表逐字列出：类别（必需）／子类别（不是必需）／辅助类别（不是必需）／**隐私策略 URL**（"如果你的应用收集/传输个人信息，则需要"）／**网站**（不是必需）／**支持联系方式**（"如果您的产品在 Xbox 上可用，则为必需"）。⇒ 去顶部那个与"年龄分级/套餐/提交选项"并排的"**属性**"页签，找"网站"和"支持联系方式"两个框：网站 = `https://github.com/yunmoxinghe/ClashUWP`，支持联系方式 = `yunmoxinghe@outlook.com`（官方口径允许 URL 或邮箱二选一，电话留空；我们不上 Xbox 所以这条选填，但 §11.2 第 6 项要的就是它）。⚠️ 若属性页里另有一格"隐私策略 URL"，它与"商店列表 → 隐私声明和自定义条款"那格是**两个入口**，填同一条链接、别一处文本一处 URL。
+3. **支持信息填上**：★ **2026-11-05 点位定死（官方页 + 用户实机两路）** —— 用户已把"商店列表"整页翻完，**该页没有支持信息块**；官方 [为 MSIX 应用创建应用提交](https://learn.microsoft.com/zh-cn/windows/apps/publish/publish-your-app/msix/create-app-submission) 的"**属性页**"字段表逐字列出：类别（必需）／子类别（不是必需）／辅助类别（不是必需）／**隐私策略 URL**（"如果你的应用收集/传输个人信息，则需要"）／**网站**（不是必需）／**支持联系方式**（"如果您的产品在 Xbox 上可用，则为必需"）。⇒ 去顶部那个与"年龄分级/套餐/提交选项"并排的"**属性**"页签，找"网站"和"支持联系方式"两个框：网站 = `https://github.com/yunmoxinghe/Nekovia`，支持联系方式 = `yunmoxinghe@outlook.com`（官方口径允许 URL 或邮箱二选一，电话留空；我们不上 Xbox 所以这条选填，但 §11.2 第 6 项要的就是它）。⚠️ 若属性页里另有一格"隐私策略 URL"，它与"商店列表 → 隐私声明和自定义条款"那格是**两个入口**，填同一条链接、别一处文本一处 URL。
    ★ 同页 FAQ（[将应用提交到 Microsoft Store](https://learn.microsoft.com/zh-cn/windows/apps/publish/faq/submit-your-app)）逐字写着"**说明字段不支持可单击的链接**……要在应用提交的**指定区域**中包括 URL 和支持信息" ⇒ 描述正文里贴的那两条 URL 只是给人抄的纯文本，第 6 项"已写进提交"要靠上面这些指定区域；别拿描述当依据。
    ⚠️ 官方两页正文我这轮**没能逐字打开**（本机 `curl` 到 learn.microsoft.com 报 schannel 握手失败 0x35，WebFetch 同站点亦失败 —— 与本仓 Docs 记过的"常驻 wintun 抢默认路由污染可达性"同形），上面引文来自搜索给出的官方页摘要；填之前以页面实际标签为准。
    （先前记的"一览里的'联系人信息'"作废：现界面商店列表页无此块。另记一条实机排除：**"提交选项"这一页只有"受限功能"和"硬件模拟器"两块**，受限功能现读为已勾选并显示"符合（网络VPN提供程序）"，那是 §二 那道真门，与本节无关。）
@@ -594,7 +610,7 @@ clash:// 协议带入订阅链接
 
 ### 11.4 本节的可复核性
 
-- **一手**：九项表单原文、发出与收到回音的时间（2026-11-05 11:03 发、同日回）都在本线程邮件里；身份五项见 [Docs/47 §十一](47-唯一数据源-清单与进程实例模型-多实例与无头口径.md)；`VpnHost` / `AppListEntry="none"` / `vpnClient` 现读于 `ClashUWP/Package.appxmanifest:239`/`:248`/`:257`；探针与 DoH 端点逐条给到文件行号（§11.1）。
+- **一手**：九项表单原文、发出与收到回音的时间（2026-11-05 11:03 发、同日回）都在本线程邮件里；身份五项见 [Docs/47 §十一](47-唯一数据源-清单与进程实例模型-多实例与无头口径.md)；`VpnHost` / `AppListEntry="none"` / `vpnClient` 现读于 `Nekovia/Package.appxmanifest` 的 `VpnHost` 段；探针与 DoH 端点逐条给到文件行号（§11.1）。
 - **非一手、别当承诺**：批不批、多久批、个人开发者能否拿到仍是 0 样本（回音 ≠ 批准）。第 7/8 项里"关窗 2 秒断流""臂 A / 臂 B 在注册期被拒 `0x80080204`"的表述来自 [Docs/53](53-关窗2秒断联-臂A臂B注册期被拒-臂C把插件宿主挪到第二个Application入口已修好-1.0.102实验-1.0.106修复.md)，是本机实测，不是官方结论。
 
 ### 11.5 逐格可粘贴纯文本（★ 微软给的是九格表单，不是邮件正文；本节是把 §11.2 拆进格子里，去掉 markdown 装饰）
@@ -602,7 +618,7 @@ clash:// 协议带入订阅链接
 1. App name
 
 ```
-ClashUWP
+Nekovia
 ```
 
 2. Store ID
@@ -614,13 +630,13 @@ ClashUWP
 3. Privacy Policy URL
 
 ```
-https://github.com/yunmoxinghe/ClashUWP/blob/main/Docs/PrivacyPolicy.md
+https://github.com/yunmoxinghe/Nekovia/blob/main/Docs/PrivacyPolicy.md
 ```
 
 4. Developer Website (if any)
 
 ```
-https://github.com/yunmoxinghe/ClashUWP
+https://github.com/yunmoxinghe/Nekovia
 ```
 
 5. Support Contact (if any)
@@ -656,7 +672,7 @@ We are not asking to ship a headless product; we are asking to hide one manifest
 8. We would also like to understand why this is essential for users since it bypasses Store controls meant to empower and inform users?
 
 ```
-The control at stake is "every application in the package shows up as a launchable tile". In our case that control buys the user nothing and actively misleads them: a second tile labelled "ClashUWP VPN plugin host" that does nothing when clicked looks like a broken app, and most users would read it as two apps.
+The control at stake is "every application in the package shows up as a launchable tile". In our case that control buys the user nothing and actively misleads them: a second tile labelled "Nekovia VPN plugin host" that does nothing when clicked looks like a broken app, and most users would read it as two apps.
 
 Everything that actually informs and empowers the user is kept:
 - the tunnel state is visible in Windows Settings > Network & internet > VPN, which is the operating system's own surface for this plugin class, plus a live status notification from our app that carries a disconnect action, so the session can be stopped without opening the app;
@@ -708,7 +724,7 @@ One limitation we cannot promise away: the subscription provider and the node op
 1. App name
 
 ```
-ClashUWP
+Nekovia
 ```
 
 2. Store ID
@@ -720,13 +736,13 @@ ClashUWP
 3. Privacy Policy URL
 
 ```
-https://github.com/yunmoxinghe/ClashUWP/blob/main/Docs/PrivacyPolicy.md
+https://github.com/yunmoxinghe/Nekovia/blob/main/Docs/PrivacyPolicy.md
 ```
 
 4. Developer Website (if any)
 
 ```
-https://github.com/yunmoxinghe/ClashUWP
+https://github.com/yunmoxinghe/Nekovia
 ```
 
 5. Support Contact (if any)
@@ -765,7 +781,7 @@ We tried to avoid needing the waiver at all, and both alternatives fail at manif
 - keeping multi-instance and removing that Executable is also rejected: "this task type requires a custom background task host".
 So for a vpnClient plugin, a custom host declaration and multi-instance cannot coexist. That leaves either shipping a dead Start-menu tile for a host entry that has no UI and nothing to click, or hiding it.
 
-What the hidden entry does: nothing a user can invoke. No UI, no command, no tile, and it is only ever activated by the VPN platform for a session the user started. Everything a reviewer or a user can actually do with ClashUWP is done through the single visible entry, so the product remains fully testable through it.
+What the hidden entry does: nothing a user can invoke. No UI, no command, no tile, and it is only ever activated by the VPN platform for a session the user started. Everything a reviewer or a user can actually do with Nekovia is done through the single visible entry, so the product remains fully testable through it.
 
 So the request is narrow: not "let us ship a headless app", but "let us hide one manifest entry whose only purpose is to keep a VPN session alive, and which the platform's own sample hides the same way".
 ```
