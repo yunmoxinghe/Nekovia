@@ -218,7 +218,18 @@ namespace Nekovia.Vpn
                 : new AuthorityRow(ConfigSection.Top, "ipv6", "", RowAction.Never,
                                    RowOwner.Subscription, "档 0 ⇒ 一个字节不碰（上游默认 true，快照只表意图）"));
 
-            // ── 顶层 interface-name（★【Docs/96 · A 臂】物理出口的唯一落地点）──────
+            // ── 顶层 external-controller 与 allow-lan（★ 审慎加固：封堵无鉴权 REST 暴露面）──
+            plan._rows.Add(new AuthorityRow(ConfigSection.Top, "external-controller", "\"127.0.0.1:9090\"",
+                               RowAction.Pin, RowOwner.App,
+                               "安全加固：强制外部控制器只绑定本地回环 127.0.0.1:9090，拒绝订阅篡改",
+                               acceptExisting: cur => string.Equals(YamlFlowScan.Unquote(cur), "127.0.0.1:9090",
+                                                                    StringComparison.Ordinal)));
+
+            plan._rows.Add(new AuthorityRow(ConfigSection.Top, "allow-lan", "false",
+                               RowAction.Pin, RowOwner.App,
+                               "安全加固：禁止局域网共享代理入口，强制为 false",
+                               acceptExisting: cur => string.Equals(cur.Trim(), "false",
+                                                                    StringComparison.Ordinal)));
             //   【为什么它必须归应用】mihomo 的 <c>executor.ApplyConfig</c> <b>无条件</b>执行
             //     <c>dialer.DefaultInterface.Store(general.Interface)</c>（v1.19.32 executor.go:412）：
             //     配置里没有这一格 ⇒ 就是空串 ⇒ 把桥启动前刚绑好的出口<b>清掉</b>。

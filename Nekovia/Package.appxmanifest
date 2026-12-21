@@ -59,10 +59,10 @@
   -->
   <Identity
     Name="8B8CC4F4.ClashUWP"
-    Publisher="CN=云漠星"
-    Version="1.0.166.0" />
+    Publisher="CN=A19C62A9-1AA6-44AB-9F57-2DE6C380D9C9"
+    Version="1.0.169.0" />
 
-  <mp:PhoneIdentity PhoneProductId="42ca1c20-b5c7-46ce-a936-0771b89ec6cd" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
+  <mp:PhoneIdentity PhoneProductId="b7cb6863-3d93-494f-a9de-b7af6d2640b5" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
   <Properties>
     <DisplayName>猫猫隧隧</DisplayName>

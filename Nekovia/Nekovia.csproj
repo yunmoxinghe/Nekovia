@@ -78,7 +78,8 @@
 
     <!--
       ★ 签名 + 单项目 MSIX 打包（等价 VS 里「项目 → 生成/发布 → 创建应用包」写入的项）。
-      manifest 的 Publisher 是商店关联身份 CN=A19C62A9-…，构建期**不指定任何 pfx**：
+      manifest 的 Publisher 是商店关联身份 CN=A19C62A9-…，**商店档构建期不指定任何 pfx**
+      （下方 PackageCertificateKeyFile 带 SideloadOnly 条件）：
       BuildTools.MSIX 的 _ValidateSigningCertificate 在商店档里自己生成一次性商店证书，
       并顺手把 PackageCertificateKeyFile 清空再签（Packaging.targets:767 / :779）——
       1.0.76 实测签上去的 A4A67B07…、1.0.143 实测 .cer 里的 CD786E9A… 都是这张临时证书，
@@ -98,7 +99,7 @@
            否则包内装的是 CoreCLR 构建产物而非 AOT 原生产物。
         2) 开了 IncludePublishItemsOutputGroup 后，Nekovia.exe 入口桩由发布产物
            （ResolvedFileToPublish）正确提供，无需再手工补 apphost。 -->
-    <AppxPackageSigningEnabled>True</AppxPackageSigningEnabled>
+    <AppxPackageSigningEnabled>False</AppxPackageSigningEnabled>
     <!-- 让 `msbuild -t:Publish`（走 pubxml 的 RID/SelfContained 出 AOT 产物）之后
          追加生成签名 MSIX。等价 VS「创建应用包」在 Publish 阶段产出包。 -->
     <PublishAppxPackage>true</PublishAppxPackage>
@@ -114,7 +115,7 @@
     <AppxAutoIncrementPackageRevision>True</AppxAutoIncrementPackageRevision>
     <GenerateTestArtifacts>False</GenerateTestArtifacts>
     <AppxBundle>Auto</AppxBundle>
-    <AppxBundlePlatforms>x64|arm64</AppxBundlePlatforms>
+    <AppxBundlePlatforms>x64</AppxBundlePlatforms>
     <HoursBetweenUpdateChecks>0</HoursBetweenUpdateChecks>
   </PropertyGroup>
 
@@ -232,20 +233,20 @@
   -->
   <PropertyGroup>
     <MicrosoftWindowsSDKBuildToolsMSIXPackageVersion>1.7.260930100</MicrosoftWindowsSDKBuildToolsMSIXPackageVersion>
-    <PackageCertificateKeyFile>Nekovia_TemporaryKey.pfx</PackageCertificateKeyFile>
 
     <!--
-      ★【统一商店身份】本仓库不保存任何本地/临时签名证书（原 Nekovia_TemporaryKey.pfx、
-        CN=gold 那套身份已删除），PackageCertificateKeyFile 任何档位都为空。
-        商店档签名由 Package.StoreAssociation.xml 生成的一次性商店证书完成
-        （Subject=CN=A19C62A9…），与源清单 Identity/@Publisher 同一口径。
-        原因（Docs/93 §三）：清单生成时若给了 PackageCertificateKeyFile
-        （Packaging.targets:3556 把 CertificateFile 传给 WinAppSdkGenerateAppxManifest），
-        开发证书的 Subject 会顶掉源清单的 Identity/@Publisher，签名与商店身份对不上
-        ⇒ SignerSign 0x8007000B / APPX1204。
-      ★ 不要把它改回赋值 —— 那会让商店档悄悄签上别的发布者身份，上传后按
-        「无效软件包发布者名称」被退（Docs/90 §一）。
+      ★ 只有侧载档才给 pfx；商店档必须留空。
+      商店档（StoreOnly）：PackageCertificateKeyFile 为空 ⇒ 清单生成收不到 CertificateFile
+        （Packaging.targets:3556），源清单的 Identity/@Publisher 保持
+        CN=A19C62A9-…；随后 _ValidateSigningCertificate 按 Package.StoreAssociation.xml
+        生成一次性商店证书（Subject 同一串），签名与身份一致。
+      侧载档（SideloadOnly）：给 Nekovia_TemporaryKey.pfx（Subject=CN=云漠星），
+        清单 Publisher 随之写成 CN=云漠星，签名证书也来自这张 pfx，两者一致。
+      反例（Docs/93 §三）：商店档若给了这张 pfx，清单会被改写成 CN=云漠星，
+        而签名仍用商店一次性证书 ⇒ SignerSign 0x8007000B / APPX1204。
+      ★ 不要去掉这个 Condition —— 无条件赋值会让商店档固定失败。
     -->
+    <PackageCertificateKeyFile Condition="'$(UapAppxPackageBuildMode)' == 'SideloadOnly'">Nekovia_TemporaryKey.pfx</PackageCertificateKeyFile>
   </PropertyGroup>
 
   <!--

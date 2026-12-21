@@ -38,7 +38,7 @@ Nekovia 是一个在你自己的设备上运行、只为你自己的网络服务
 5. **节点测速。**分组测速默认请求 `http://www.gstatic.com/generate_204`（一个只返回状态码的地址），请求经你自己的节点发出，不带身份信息。
 6. **你访问的、以及你的订阅配置指定的一切目标。**VPN 建立后，本机的网络出口由你的订阅规则和浏览行为决定；本应用不额外创造目的地。
 
-此外，内核的本地 REST 控制器默认只绑定 `127.0.0.1`（回环），不对外网或局域网暴露；若你自己的订阅声明改写了这一行，以你的订阅为准。
+此外，内核的本地 REST 控制器严格绑定 `127.0.0.1`（回环），不对外网或局域网暴露；应用已内置强制拦截，任何第三方订阅配置均无法改写此绑定。
 
 ## 四、每个环节谁能看到什么
 
@@ -104,7 +104,7 @@ Uninstalling removes the whole folder; we keep no copy and there is no server-si
 5. **Node latency tests.** Group speed tests request `http://www.gstatic.com/generate_204` by default (a status-code-only endpoint), issued through your own nodes and carrying no identifying data.
 6. **Anything you access, or anything your subscription config designates.** Once the tunnel is up, egress is determined by your own rules and browsing; the app invents no additional destinations.
 
-The kernel's local REST controller binds to `127.0.0.1` (loopback) by default and is not exposed to the LAN or internet; if your own subscription overrides that line, your subscription governs.
+The kernel's local REST controller is strictly bound to `127.0.0.1:9090` (loopback) and is never exposed to the LAN or internet; the app forces this binding, so no third-party subscription can override it (and `allow-lan` is forced `false`).
 
 ## 4. Who can see what
 

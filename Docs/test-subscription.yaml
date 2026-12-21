@@ -13,6 +13,9 @@
 #     认证人员可以照常验证系统 VPN 条目、盾标、通知与删除后的残留。
 #
 # 这不是产品功能的一部分，也不随应用分发；它只是给审核用的一份静态配置。
+# 连接后如何验证「路由」（ipconfig /all、route print、nslookup 198.18.0.0/16）见 Docs/99 §三 B 步骤 C。
+# 注意：本文件自带的 external-controller / allow-lan 行在应用生成最终配置时会被强制改写为
+#       external-controller: 127.0.0.1:9090 与 allow-lan: false（ConfigAuthority，Docs/99 §二）。
 
 mixed-port: 7890
 allow-lan: false

@@ -445,6 +445,16 @@ namespace Nekovia
                 $"name={details.Name} caller={details.CallerPackageFamilyName} " +
                 $"pid={System.Environment.ProcessId}");
 
+            // ★【身份验证 · 复审补充】只接受本机 CLI 包（Nekovia.Cli_*）或主应用自身的连接。
+            //   AppService 是系统托管的本地进程间通道（不监听任何网络端口），但连接方由 PFN 声明；
+            //   这里按 CallerPackageFamilyName 做来源校验，其它本地包发来的命令一律拒绝并记录。
+            string callerPfn = details.CallerPackageFamilyName ?? "";
+            bool callerAllowed =
+                callerPfn.StartsWith("Nekovia.Cli_", StringComparison.Ordinal) ||
+                callerPfn.StartsWith("8B8CC4F4.ClashUWP_", StringComparison.Ordinal);
+            if (!callerAllowed)
+                RollingLog.Info("appservice", $"拒绝非授权调用方 caller={callerPfn}");
+
             var connDeferral = task.GetDeferral();
             var gate = new SemaphoreSlim(1, 1);
             var conn = details.AppServiceConnection;
@@ -456,6 +466,15 @@ namespace Nekovia
                 var reqDeferral = e.GetDeferral();
                 try
                 {
+                    if (!callerAllowed)
+                    {
+                        await e.Request.SendResponseAsync(new ValueSet
+                        {
+                            ["error"] = "forbidden: caller not allowed",
+                        });
+                        return;
+                    }
+
                     // 反射核实的真实形状:输入 ValueSet 在 e.Request.Message 上,
                     // 不在 e.Message(args 只有 Request / GetDeferral)。
                     // ★ ValueSet 的值声明成 object,同 TriggerDetails 一样是 AOT 投影退化
