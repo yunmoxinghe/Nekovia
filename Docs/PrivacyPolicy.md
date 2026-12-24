@@ -3,7 +3,7 @@
 中文版在上，英文版在下（内容等价）。
 Chinese version first, English version below (equivalent content).
 
-最后更新 / Last updated：2026-11-05
+最后更新 / Last updated：2026-12-24
 适用版本 / Applies to：Nekovia 1.0.x（Microsoft Store 版与侧载版同一份政策）
 
 ---
@@ -23,7 +23,7 @@ Nekovia 是一个在你自己的设备上运行、只为你自己的网络服务
 |---|---|---|
 | 你添加的订阅地址与订阅下发的配置 | `subscriptions\`、`profiles\` | 下次启动要能继续用 |
 | 界面开关与配置改写（档位、分流名单等） | `settings.txt`、`split-apps.txt` 等 | 记住你的选择 |
-| 滚动日志 | `logs\app.log`、插件侧日志 | 只写本地，用于本机排障；里面可能出现订阅 URL、节点名称 |
+| 滚动日志 | `logs\app.log`、插件侧日志 | 只写本地，用于本机排障；`subfetch`/`fetch` 命令日志已脱敏为仅保留 host，界面与 CLI 摘要亦仅显示 host（其他排障日志仍可能出现域名或节点名称） |
 | 交给 Windows 的 VPN 连接配置 | Windows 的 VPN 存储（由平台管理，不是我们能选的） | 平台要求 |
 
 **没有任何一项会被上传。**本应用不含向开发者服务器发送数据的代码路径 —— 代码是公开的，这一条可以直接读源码验证。
@@ -38,7 +38,7 @@ Nekovia 是一个在你自己的设备上运行、只为你自己的网络服务
 5. **节点测速。**分组测速默认请求 `http://www.gstatic.com/generate_204`（一个只返回状态码的地址），请求经你自己的节点发出，不带身份信息。
 6. **你访问的、以及你的订阅配置指定的一切目标。**VPN 建立后，本机的网络出口由你的订阅规则和浏览行为决定；本应用不额外创造目的地。
 
-此外，内核的本地 REST 控制器严格绑定 `127.0.0.1`（回环），不对外网或局域网暴露；应用已内置强制拦截，任何第三方订阅配置均无法改写此绑定。
+此外，内核的本地 REST 控制器严格绑定 `127.0.0.1:9090`（回环）且 `allow-lan` 强制为 `false`，不对外网或局域网暴露；若导入的订阅配置包含 `bind-address` 则强制钉死为 `127.0.0.1`，并自动剥离 `external-controller-tls`、`external-controller-unix`、`external-controller-pipe`、`external-controller-cors`、`external-ui` 与 `external-ui-url` 等可能扩大暴露面的键，任何第三方订阅配置均无法改写此限制。
 
 ## 四、每个环节谁能看到什么
 
@@ -89,7 +89,7 @@ All data lives in the app's own sandbox (`%LOCALAPPDATA%\Packages\8B8CC4F4.Clash
 |---|---|---|
 | Subscription URLs you added and the configuration they deliver | `subscriptions\`, `profiles\` | so they survive restarts |
 | UI switches and configuration overrides | `settings.txt`, `split-apps.txt`, … | to remember your choices |
-| Rolling logs | `logs\app.log`, plugin logs | written locally only, for on-device troubleshooting; may contain subscription URLs and node names |
+| Rolling logs | `logs\app.log`, plugin logs | written locally only, for on-device troubleshooting; `subfetch`/`fetch` command logs are redacted to host-only and UI/CLI summary views show only the host (other diagnostic logs may still include hostnames or node names) |
 | The VPN connection profile handed to Windows | Windows VPN storage (managed by the OS, not by us) | required by the platform |
 
 **Nothing is uploaded.** There is no code path that sends data to a developer server — the source is public, so this is verifiable by reading it.
@@ -104,7 +104,7 @@ Uninstalling removes the whole folder; we keep no copy and there is no server-si
 5. **Node latency tests.** Group speed tests request `http://www.gstatic.com/generate_204` by default (a status-code-only endpoint), issued through your own nodes and carrying no identifying data.
 6. **Anything you access, or anything your subscription config designates.** Once the tunnel is up, egress is determined by your own rules and browsing; the app invents no additional destinations.
 
-The kernel's local REST controller is strictly bound to `127.0.0.1:9090` (loopback) and is never exposed to the LAN or internet; the app forces this binding, so no third-party subscription can override it (and `allow-lan` is forced `false`).
+The kernel's local REST controller is strictly bound to `127.0.0.1:9090` (loopback) with `allow-lan` forced `false`, and is never exposed to the LAN or internet; if an imported subscription specifies `bind-address`, it is forced to `127.0.0.1`, and alternate exposure keys (`external-controller-tls`, `external-controller-unix`, `external-controller-pipe`, `external-controller-cors`, `external-ui`, and `external-ui-url`) are stripped automatically so no third-party subscription can override these limits.
 
 ## 4. Who can see what
 
