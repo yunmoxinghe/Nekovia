@@ -107,7 +107,7 @@ namespace Nekovia.Backend
             url = url.Trim();
             if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) ||
                 (uri.Scheme != "http" && uri.Scheme != "https"))
-                return new Result(false, $"不是合法的 http/https URL: {url}");
+                return new Result(false, "不是合法的 http/https URL");
 
             string text;
             string displayName = "";
@@ -935,8 +935,8 @@ namespace Nekovia.Backend
             return kv.TryGetValue(UrlKey + ":" + id, out string? u) ? u : "";
         }
 
-        /// <summary>从 URL 取 host（没有响应头名字时的显示名回落）。</summary>
-        private static string HostOf(string url)
+        /// <summary>从 URL 取 host（没有响应头名字时的显示名回落，以及日志/UI 脱敏摘要）。</summary>
+        internal static string HostOf(string url)
         {
             if (Uri.TryCreate(url, UriKind.Absolute, out Uri? u))
                 return u.Host;

@@ -60,7 +60,7 @@
   <Identity
     Name="8B8CC4F4.ClashUWP"
     Publisher="CN=A19C62A9-1AA6-44AB-9F57-2DE6C380D9C9"
-    Version="1.0.169.0" />
+    Version="1.0.173.0" />
 
   <mp:PhoneIdentity PhoneProductId="b7cb6863-3d93-494f-a9de-b7af6d2640b5" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
@@ -200,7 +200,7 @@
         Square44x44Logo="Assets\Square44x44Logo.png"
         Description="猫猫隧隧"
         BackgroundColor="transparent">
-        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" ShortName="clash" Square71x71Logo="Assets\SmallTile.png" Square310x310Logo="Assets\LargeTile.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" ShortName="Nekovia" Square71x71Logo="Assets\SmallTile.png" Square310x310Logo="Assets\LargeTile.png">
           <uap:ShowNameOnTiles>
             <uap:ShowOn Tile="square150x150Logo"/>
             <uap:ShowOn Tile="wide310x150Logo"/>

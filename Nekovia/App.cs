@@ -445,13 +445,12 @@ namespace Nekovia
                 $"name={details.Name} caller={details.CallerPackageFamilyName} " +
                 $"pid={System.Environment.ProcessId}");
 
-            // ★【身份验证 · 复审补充】只接受本机 CLI 包（Nekovia.Cli_*）或主应用自身的连接。
-            //   AppService 是系统托管的本地进程间通道（不监听任何网络端口），但连接方由 PFN 声明；
-            //   这里按 CallerPackageFamilyName 做来源校验，其它本地包发来的命令一律拒绝并记录。
+            // ★【身份验证 · 复审补充】只接受同一发布者（CN=A19C62A9-1AA6-44AB-9F57-2DE6C380D9C9，
+            //   哈希后缀 4tjvwvefxrz66）签名的 CLI 包或主应用自身，精确比对完整 PFN（防同名侧载冒充）。
             string callerPfn = details.CallerPackageFamilyName ?? "";
             bool callerAllowed =
-                callerPfn.StartsWith("Nekovia.Cli_", StringComparison.Ordinal) ||
-                callerPfn.StartsWith("8B8CC4F4.ClashUWP_", StringComparison.Ordinal);
+                string.Equals(callerPfn, "Nekovia.Cli_4tjvwvefxrz66", StringComparison.Ordinal) ||
+                string.Equals(callerPfn, "8B8CC4F4.ClashUWP_4tjvwvefxrz66", StringComparison.Ordinal);
             if (!callerAllowed)
                 RollingLog.Info("appservice", $"拒绝非授权调用方 caller={callerPfn}");
 

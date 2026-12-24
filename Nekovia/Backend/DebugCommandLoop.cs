@@ -59,7 +59,8 @@ namespace Nekovia.Backend
 
             // 命令原文进滚动日志：debug-out.txt 只留最后一次结果，
             // 而"哪条命令在什么时候被谁下发过"恰恰是复盘误操作时唯一要看的东西。
-            RollingLog.Info("cmd", raw);
+            // ★ 安全脱敏：subfetch/fetch 参数是可能含订阅 token 的 URL，日志只留 host。
+            RollingLog.Info("cmd", RedactCommandForLog(cmd, arg));
 
             switch (cmd)
             {
@@ -273,6 +274,19 @@ namespace Nekovia.Backend
         ///   ⇒ 夹具当场 <c>CS0103 不存在名称"DebugCommandLoop"</c>（当时只验了主工程 Debug 编译，没跑夹具，
         ///   属于自查漏掉）。转发的意义：命令侧的既有调用点与文档口径都不用改。
         /// </summary>
+        /// <summary>日志脱敏：避免 subfetch/fetch 将带订阅 token 的完整 URL 写入 app.log。</summary>
+        private static string RedactCommandForLog(string cmdLower, string arg)
+        {
+            if (cmdLower.StartsWith("subfetch", StringComparison.Ordinal) ||
+                cmdLower.StartsWith("fetch", StringComparison.Ordinal))
+            {
+                string verb = cmdLower.StartsWith("subfetch", StringComparison.Ordinal) ? "subfetch" : "fetch";
+                string host = SubscriptionManager.HostOf(arg);
+                return host.Length > 0 ? $"{verb} <redacted:{host}>" : $"{verb} <redacted>";
+            }
+            return arg.Length > 0 ? $"{cmdLower.Substring(0, cmdLower.IndexOf(' ') < 0 ? cmdLower.Length : cmdLower.IndexOf(' '))} {arg}" : cmdLower;
+        }
+
         internal static string DefaultKernelConfigPath() => LocalStatePaths.DefaultKernelConfigPath();
 
         /// <summary>

@@ -203,6 +203,9 @@ internal static class Program
         //   空名必须不写、同值必须幂等。真机上"这张卡对不对"只能由 Egress= 日志证明。
         InterfaceNameShapes96();
 
+        // ★【1.0.170 · 复审加固】REST 控制器 / 监听面 / 高危顶层键锁定与剥离。
+        ControllerExposureLockShapes170();
+
         Console.WriteLine(_fail == 0 ? "ALL OFFLINE TESTS PASSED" : _fail + " FAIL");
         return _fail == 0 ? 0 : 1;
     }
@@ -4424,6 +4427,84 @@ internal static class Program
         Check("iface-name: 订阅原文是别的卡 ⇒ 钉成本次出口",
               HasLine(a6, "interface-name: \"WLAN\"") && !a6.Contains("\"以太网\"", StringComparison.Ordinal),
               a6.Replace("\n", "|"));
+    }
+
+    // ── ★【1.0.170 · 复审加固】REST 控制器 / 监听面 / 高危顶层键锁定与剥离 ────
+
+    private static void ControllerExposureLockShapes170()
+    {
+        static bool HasLine(string text, string exact) =>
+            text.Replace("\r\n", "\n").Split('\n').Any(l => l == exact);
+
+        const string Pool6 = "fdfe:dcba:9876::/64";
+        const string Body = "proxy-groups:\n  - name: A\n    type: select\n    proxies:\n      - DIRECT\n";
+
+        // ① 缺省补回环控制器与 allow-lan: false，且不凭空插入 bind-address
+        string bare = KernelConfig.Transform("mode: rule\n" + Body, null, null, 0, Pool6, out _, out _);
+        Check("1.0.170 控制器锁: 缺省补 external-controller=\"127.0.0.1:9090\" 与 allow-lan: false",
+              HasLine(bare, "external-controller: \"127.0.0.1:9090\"") &&
+              HasLine(bare, "allow-lan: false") &&
+              !bare.Contains("bind-address", StringComparison.Ordinal),
+              bare.Replace("\n", "|"));
+
+        // ② 订阅企图暴露局域网/全网卡时被强制改写回环
+        string exposed =
+            "mode: rule\n" +
+            "external-controller: 0.0.0.0:9090\n" +
+            "allow-lan: true\n" +
+            "bind-address: \"*\"\n" +
+            Body;
+        string locked = KernelConfig.Transform(exposed, null, null, 0, Pool6, out _, out _);
+        Check("1.0.170 控制器锁: 0.0.0.0:9090 / allow-lan: true / bind-address: '*' 均强制回环",
+              HasLine(locked, "external-controller: \"127.0.0.1:9090\"") &&
+              HasLine(locked, "allow-lan: false") &&
+              HasLine(locked, "bind-address: \"127.0.0.1\"") &&
+              !locked.Contains("0.0.0.0:9090", StringComparison.Ordinal) &&
+              !locked.Contains("allow-lan: true", StringComparison.Ordinal) &&
+              !locked.Contains("bind-address: \"*\"", StringComparison.Ordinal),
+              locked.Replace("\n", "|"));
+
+        // ③ 块写法/空值 external-controller 也被强改为标量并删子行
+        string blockCtrl =
+            "mode: rule\n" +
+            "external-controller:\n" +
+            "  host: 0.0.0.0\n" +
+            "  port: 9090\n" +
+            Body;
+        string blockLocked = KernelConfig.Transform(blockCtrl, null, null, 0, Pool6, out _, out _);
+        Check("1.0.170 控制器锁: 块写法 external-controller 被强制覆盖且子行移除",
+              HasLine(blockLocked, "external-controller: \"127.0.0.1:9090\"") &&
+              !blockLocked.Contains("host: 0.0.0.0", StringComparison.Ordinal) &&
+              !blockLocked.Contains("port: 9090", StringComparison.Ordinal),
+              blockLocked.Replace("\n", "|"));
+
+        // ④ 高危替代暴露键（TLS / Unix / Pipe / CORS 多行块 / external-ui / external-ui-url）全剥离
+        string extraKeys =
+            "mode: rule\n" +
+            "external-controller-tls: 0.0.0.0:9443\n" +
+            "external-controller-unix: /tmp/mihomo.sock\n" +
+            "external-controller-pipe: \\\\.\\pipe\\mihomo\n" +
+            "external-controller-cors:\n" +
+            "  allow-origins:\n" +
+            "    - '*'\n" +
+            "  allow-private-network: true\n" +
+            "external-ui: ui\n" +
+            "external-ui-url: https://example.com/ui.zip\n" +
+            Body;
+        string stripped = KernelConfig.Transform(extraKeys, null, null, 0, Pool6, out _, out _);
+        Check("1.0.170 控制器锁: TLS/Unix/Pipe/CORS/external-ui 高危顶层键及其子块全移除",
+              !stripped.Contains("external-controller-tls", StringComparison.Ordinal) &&
+              !stripped.Contains("external-controller-unix", StringComparison.Ordinal) &&
+              !stripped.Contains("external-controller-pipe", StringComparison.Ordinal) &&
+              !stripped.Contains("external-controller-cors", StringComparison.Ordinal) &&
+              !stripped.Contains("allow-origins", StringComparison.Ordinal) &&
+              !stripped.Contains("allow-private-network", StringComparison.Ordinal) &&
+              !stripped.Contains("external-ui", StringComparison.Ordinal),
+              stripped.Replace("\n", "|"));
+
+        // ⑤ 幂等性：再次 Transform 不产生重复行
+        string twice = KernelConfig.Transform(locked, null, null, 0, Pool6, out _, out _);
+        Check("1.0.170 控制器锁: 同输入幂等", twice == locked, twice.Replace("\n", "|"));
     }
 
     /// <summary>

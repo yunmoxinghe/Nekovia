@@ -36,11 +36,11 @@ namespace Nekovia.Vpn
     ///
     /// 【明确没抄 Verge 的两格（做不到整套就明说哪一格不做）】
     ///   · Verge 的 <c>enforce_control_plane</c>（<c>enhance/mod.rs:457-466</c>）会把<b>快照里没有</b>
-    ///     的控制面键从最终配置<b>删掉</b>（源码注释原文："快照缺失的控制面键从最终配置删除"，
-    ///     然后 <c>config.extend(snapshot)</c>）。我们不删：订阅里的 <c>external-controller</c>
-    ///     <c>mixed-port</c> <c>mode</c> <c>secret</c> 都是它自己的，我们只诊断不一致
-    ///     （<c>MihomoController.DiagnoseKernelAsync</c> 那条 ⚠ 行）。删键属于另一类代价
-    ///     （改的是订阅作者的话），不在这条债里。
+    ///     的控制面键从最终配置<b>删掉</b>。我们<b>不</b>整体删未知键，但为了封堵导入配置暴露
+    ///     控制面/监听面的风险，本表强制锁定 <c>external-controller</c>（<c>127.0.0.1:9090</c>）、
+    ///     <c>allow-lan</c>（<c>false</c>），以及出现时锁定 <c>bind-address</c>（<c>127.0.0.1</c>）；
+    ///     同时 <c>KernelConfig.StripUnsafeTopKeys</c> 会移除 TLS/Unix/Pipe 控制器、CORS 与 external-ui 键。
+    ///     <c>mixed-port</c> / <c>mode</c> / <c>secret</c> 仍归订阅，由诊断提示差异。
     ///   · Verge 的 <c>notify_discarded_keys</c>（<c>:427-441</c>）对"同一组丢弃键"只提示一次
     ///     （<c>notice.last == keys</c> 直接 return）。我们的出口是每次 <c>Transform</c> 都写进
     ///     快照 <c>DNS覆盖=</c> 一行 —— 那是<b>事件行</b>不是通知，去重会让同一个纯函数对同一输入
@@ -229,6 +229,12 @@ namespace Nekovia.Vpn
                                RowAction.Pin, RowOwner.App,
                                "安全加固：禁止局域网共享代理入口，强制为 false",
                                acceptExisting: cur => string.Equals(cur.Trim(), "false",
+                                                                    StringComparison.Ordinal)));
+
+            plan._rows.Add(new AuthorityRow(ConfigSection.Top, "bind-address", "\"127.0.0.1\"",
+                               RowAction.PinIfPresent, RowOwner.App,
+                               "安全加固：订阅若写了 bind-address（如 '*' 或 '0.0.0.0'），强制回环 127.0.0.1",
+                               acceptExisting: cur => string.Equals(YamlFlowScan.Unquote(cur), "127.0.0.1",
                                                                     StringComparison.Ordinal)));
             //   【为什么它必须归应用】mihomo 的 <c>executor.ApplyConfig</c> <b>无条件</b>执行
             //     <c>dialer.DefaultInterface.Store(general.Interface)</c>（v1.19.32 executor.go:412）：

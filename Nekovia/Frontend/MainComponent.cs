@@ -1890,7 +1890,7 @@ namespace Nekovia.Frontend
                     $"{info.GroupCount} 组 · {info.SizeBytes / 1024.0:F1} KB"));
                 items.Add(TextBlock($"协议：{protos}"));
                 if (active.Url.Length > 0)
-                    items.Add(TextBlock($"来源：{active.Url}"));
+                    items.Add(TextBlock($"来源：{(SubscriptionManager.HostOf(active.Url) is { Length: > 0 } h ? h : "(已隐藏)")}"));
             }
             else
             {

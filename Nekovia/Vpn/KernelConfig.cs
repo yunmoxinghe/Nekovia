@@ -132,6 +132,9 @@ namespace Nekovia.Vpn
                 //   有全局 v6 的宿主上，档 0 的内核栈本来就可能带 v6 地址。快照里的
                 //   <c>v6栈=</c> 只反映<b>档位意图</b>，不是实测值；别拿它当"本机没有 v6"的证据。
                 string topNote = ApplyTopRows(lines, plan);
+                string stripNote = StripUnsafeTopKeys(lines);
+                if (stripNote.Length > 0)
+                    topNote = topNote.Length > 0 ? topNote + "；" + stripNote : stripNote;
 
                 // ★【1.0.40 · DNS 可配】覆盖与派生值现在是<b>同一次</b>写入：
                 //   表里的行已经折好了用户的话（<c>AuthorityPlan.Fold</c>），
@@ -527,6 +530,14 @@ namespace Nekovia.Vpn
                     string cur = ValueOf(lines[at]);
                     if (cur.Length == 0)
                     {
+                        if (row.Owner == RowOwner.App &&
+                            row.Key is "external-controller" or "allow-lan" or "bind-address")
+                        {
+                            RemoveIndentedChildren(lines, at);
+                            lines[at] = row.Key + ": " + row.Value;
+                            notes.Add($"顶层 {row.Key}:(块)→{row.Value}");
+                            continue;
+                        }
                         notes.Add($"顶层 {row.Key} 是块写法（值为空）未强制，档位按订阅原文");
                         continue;
                     }
@@ -536,6 +547,9 @@ namespace Nekovia.Vpn
                     notes.Add($"顶层 {row.Key}:{Shorten(cur)}→{row.Value}");
                     continue;
                 }
+
+                if (row.Action == RowAction.PinIfPresent)
+                    continue;
 
                 // 插到"文件头注释 / 文档分隔符"之后，保持 YAML 可读且不破坏 ---。
                 int insert = 0;
@@ -552,6 +566,69 @@ namespace Nekovia.Vpn
             }
             return string.Join("；", notes);
         }
+
+        private static readonly string[] UnsafeTopKeys =
+        {
+            "external-controller-tls",
+            "external-controller-unix",
+            "external-controller-pipe",
+            "external-controller-cors",
+            "external-ui",
+            "external-ui-url",
+        };
+
+        /// <summary>
+        /// 移除可能把控制器/管理界面暴露到本机其它进程、局域网或外网的顶层键（含其缩进子块）。
+        /// </summary>
+        private static string StripUnsafeTopKeys(List<string> lines)
+        {
+            var removed = new List<string>();
+            foreach (string key in UnsafeTopKeys)
+            {
+                while (true)
+                {
+                    int at = FindTopLevelKey(lines, key);
+                    if (at < 0)
+                        break;
+                    RemoveIndentedChildren(lines, at);
+                    lines.RemoveAt(at);
+                    if (!removed.Contains(key))
+                        removed.Add(key);
+                }
+            }
+            return removed.Count > 0 ? "移除高危顶层键:" + string.Join(",", removed) : "";
+        }
+
+        /// <summary>移除顶层键行 <paramref name="at"/> 下方的缩进子行（以及紧随其后的空行不误删下一顶层键）。</summary>
+        private static void RemoveIndentedChildren(List<string> lines, int at)
+        {
+            int next = at + 1;
+            while (next < lines.Count)
+            {
+                string line = lines[next];
+                if (line.Length == 0)
+                {
+                    int look = next + 1;
+                    while (look < lines.Count && lines[look].Length == 0)
+                        look++;
+                    if (look < lines.Count && IsIndentedOrListItem(lines[look]))
+                    {
+                        lines.RemoveAt(next);
+                        continue;
+                    }
+                    break;
+                }
+                if (IsIndentedOrListItem(line))
+                {
+                    lines.RemoveAt(next);
+                    continue;
+                }
+                break;
+            }
+        }
+
+        private static bool IsIndentedOrListItem(string line) =>
+            line[0] == ' ' || line[0] == '\t' || line[0] == '-';
 
         /// <summary>
         /// <c>tun:</c> 段的写手。★【1.0.135 · 行表驱动】与 <see cref="EnsureDnsBlock"/> 同一张表：
