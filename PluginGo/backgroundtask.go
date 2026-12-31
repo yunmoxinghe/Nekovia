@@ -3,9 +3,11 @@
 package main
 
 import (
+	"syscall"
 	"unsafe"
 
 	win32 "github.com/deploymenttheory/go-bindings-win32/bindings/runtime/win32"
+	syswinrt "github.com/deploymenttheory/go-bindings-win32/bindings/win32/system/winrt"
 	"github.com/deploymenttheory/go-bindings-winrt/bindings/runtime/winrt"
 	"github.com/deploymenttheory/go-bindings-winrt/bindings/winrt/applicationmodel/background"
 	"github.com/deploymenttheory/go-bindings-winrt/bindings/winrt/networking/vpn"
@@ -62,10 +64,26 @@ func runBackgroundTask(args []uintptr) uintptr {
 	defer statics.Release()
 	govLog("Run: VpnChannelStatics 完成")
 
-	if err := statics.ProcessEventAsync(plugin.Outer(), details); err != nil {
-		govLog("Run: ProcessEventAsync 失败: %v", err)
+	// ★ 绑定库 v0.6.1 的 IVpnChannelStatics.ProcessEventAsync 生成有误：漏了
+	//   IAsyncAction** retval 出参。真实 ABI（对照生产 C# 投影 ProcessEventAsync(plugin, event)
+	//   返回 IAsyncAction）：HRESULT(this, plugin, event, IAsyncAction** retval)。
+	//   库生成的调用只传 3 参，平台把 action 写进不受控寄存器 → 实测挂死。
+	//   这里手写正确 ABI；返回的 action 只 Release 我们拿到的这一份引用
+	//   （平台内部自持生命周期，与 C# 侧 fire-and-forget 等价）。
+	var action *syswinrt.IInspectable
+	r1, _, _ := syscall.SyscallN(statics.LpVtbl[6],
+		uintptr(unsafe.Pointer(statics)),
+		uintptr(unsafe.Pointer(plugin.Outer())),
+		uintptr(unsafe.Pointer(details)),
+		uintptr(unsafe.Pointer(&action)))
+	if int32(r1) < 0 {
+		govLog("Run: ProcessEventAsync(手写 ABI) 失败 hr=0x%08x", uint32(r1))
 		plugin.Close()
-		return hr(eFail)
+		return uintptr(uint32(r1))
+	}
+	govLog("Run: ProcessEventAsync 已提交（手写 ABI）action=0x%x", uintptr(unsafe.Pointer(action)))
+	if action != nil {
+		syscall.SyscallN(action.LpVtbl[2], uintptr(unsafe.Pointer(action))) // IUnknown::Release
 	}
 	govLog("Run: ProcessEventAsync 已提交（plugin 外层 ptr=0x%x），平台将异步调用 IVpnPlugIn", uintptr(unsafe.Pointer(plugin.Outer())))
 	livePlugins = append(livePlugins, plugin)
