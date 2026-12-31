@@ -36,16 +36,12 @@ jobs:
 
       # -buildmode=c-shared 强制启用 cgo；Windows 上需要 MinGW-w64 gcc，
       # 不能用 MSVC（Go cgo 在 Windows 只认 GCC 风格驱动）。
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: MINGW64
-          update: false
-          install: mingw-w64-x86_64-gcc
-
-      - name: Configure MinGW toolchain
+      # 注：msys2/setup-msys2 的安装目录随安装包版本漂移，choco mingw 路径固定。
+      - name: Install MinGW-w64 gcc (choco)
         shell: pwsh
         run: |
-          $mingw = 'C:\msys64\mingw64\bin'
+          choco install mingw -y --no-progress
+          $mingw = 'C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin'
           "PATH=$mingw;$env:PATH" >> $env:GITHUB_ENV
           "CC=$mingw\gcc.exe" >> $env:GITHUB_ENV
           & "$mingw\gcc.exe" --version
@@ -86,18 +82,14 @@ jobs:
           # 本机无 Go 工具链，PluginGo/go.sum 由本 job 的 go mod tidy 生成
           cache: false
 
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: MINGW64
-          update: false
-          install: mingw-w64-x86_64-gcc
-
-      - name: Configure MinGW toolchain
+      - name: Install MinGW-w64 gcc (choco)
         shell: pwsh
         run: |
-          $mingw = 'C:\msys64\mingw64\bin'
+          choco install mingw -y --no-progress
+          $mingw = 'C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin'
           "PATH=$mingw;$env:PATH" >> $env:GITHUB_ENV
           "CC=$mingw\gcc.exe" >> $env:GITHUB_ENV
+          & "$mingw\gcc.exe" --version
 
       - name: Resolve dependencies and build nekovia_govpn.dll
         shell: pwsh
