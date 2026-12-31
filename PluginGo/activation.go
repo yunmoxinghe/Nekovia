@@ -10,7 +10,12 @@ import (
 )
 
 // IActivationFactory: 00000035-0000-0000-C000-000000000046
-// vtable slot 6 = ActivateInstance(HSTRING className, IInspectable **instance)
+// vtable slot 6 = ActivateInstance(IInspectable **instance)
+//
+// ★ 实测订正：ActivateInstance 只有 1 个参数（out instance），没有 className——
+//   类名只出现在 DllGetActivationFactory(classID, &factory) 那一层。
+//   上一版按 args[0]=className、args[1]=instance 建模，len(args)<2 恒成立，
+//   早退返回 E_POINTER 且不打日志，表现为「ActivateInstance 进入 之后戛然而止」。
 var iidIActivationFactory = win32.GUID{
 	Data1: 0x00000035, Data2: 0x0000, Data3: 0x0000,
 	Data4: [8]byte{0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46},
@@ -26,13 +31,14 @@ func newActivationFactory() (*winrt.Implementation, error) {
 	)
 }
 
-// args[0] = HSTRING className, args[1] = IInspectable **instance（调用方持有新引用）
+// args[0] = IInspectable **instance（调用方持有新引用）
 func activateInstance(args []uintptr) uintptr {
-	govLog("IActivationFactory.ActivateInstance 进入")
-	if len(args) < 2 || args[1] == 0 {
+	govLog("IActivationFactory.ActivateInstance 进入 args=%v", args)
+	if len(args) < 1 || args[0] == 0 {
+		govLog("ActivateInstance: instance 出参指针为空 -> E_POINTER")
 		return hr(ePointer)
 	}
-	out := (*uintptr)(unsafe.Pointer(args[1]))
+	out := (*uintptr)(unsafe.Pointer(args[0]))
 	*out = 0
 
 	task, err := newBackgroundTask()
