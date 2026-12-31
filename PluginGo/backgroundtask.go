@@ -45,7 +45,7 @@ func runBackgroundTask(args []uintptr) uintptr {
 		return hr(eFail)
 	}
 	defer details.Release()
-	govLog("Run: TriggerDetails 已取 ptr=0x%x", details.Ptr())
+	govLog("Run: TriggerDetails 已取 ptr=0x%x", uintptr(unsafe.Pointer(details)))
 
 	plugin, err := newVpnPlugin()
 	if err != nil {
@@ -65,7 +65,7 @@ func runBackgroundTask(args []uintptr) uintptr {
 		plugin.Close()
 		return hr(eFail)
 	}
-	govLog("Run: ProcessEventAsync 已提交（plugin 外层 ptr=0x%x），平台将异步调用 IVpnPlugIn", plugin.Outer().Ptr())
+	govLog("Run: ProcessEventAsync 已提交（plugin 外层 ptr=0x%x），平台将异步调用 IVpnPlugIn", uintptr(unsafe.Pointer(plugin.Outer())))
 	livePlugins = append(livePlugins, plugin)
 	return 0
 }
