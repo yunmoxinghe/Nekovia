@@ -55,3 +55,4 @@ screenshot.png
 
 # 组件打包产物（artifacts/packages/*.nupkg 由 `dotnet pack` 重新生成）
 artifacts/
+*.pfx

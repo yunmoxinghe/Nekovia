@@ -100,9 +100,11 @@
         2) 开了 IncludePublishItemsOutputGroup 后，Nekovia.exe 入口桩由发布产物
            （ResolvedFileToPublish）正确提供，无需再手工补 apphost。 -->
     <!-- test/gowinrt 试验分支：不复用商店身份 8B8CC4F4.ClashUWP、不复用本机
-         Nekovia_TemporaryKey.pfx，关闭签名/临时商店证书/自动出包，
-         与已装正式包的证书链和包家族彻底隔离。 -->
-    <AppxPackageSigningEnabled>False</AppxPackageSigningEnabled>
+         Nekovia_TemporaryKey.pfx，与已装正式包的证书链和包家族彻底隔离。
+         签名用试验专用证书（CN=NekoviaGoWinrtTest，与清单 Publisher 一致），
+         按 Thumbprint 从当前用户证书存储取，避开带密码 pfx 的 APPX0105/APPX1204。 -->
+    <AppxPackageSigningEnabled>True</AppxPackageSigningEnabled>
+    <PackageCertificateThumbprint>CA65BE58F4BAC2AAE4D3BDF3D44345D451FA919D</PackageCertificateThumbprint>
     <!-- 让 `msbuild -t:Publish`（走 pubxml 的 RID/SelfContained 出 AOT 产物）之后
          追加生成签名 MSIX。等价 VS「创建应用包」在 Publish 阶段产出包。 -->
     <PublishAppxPackage>false</PublishAppxPackage>
@@ -301,6 +303,12 @@
   -->
   <ItemGroup>
     <Content Include="..\Tools\mihomo-bridge\Country.mmdb" Link="Country.mmdb">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+    <!-- 主工作区未提交的补齐项：GEOSITE 规则与 dns fallback-filter 需要；
+         缺失时内核在解析期同步外网下载 90s，超过 failFast 20s 导致连接持续失败。 -->
+    <Content Include="..\Tools\mihomo-bridge\GeoSite.dat" Link="GeoSite.dat">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
