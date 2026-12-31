@@ -28,6 +28,7 @@ func newActivationFactory() (*winrt.Implementation, error) {
 
 // args[0] = HSTRING className, args[1] = IInspectable **instance（调用方持有新引用）
 func activateInstance(args []uintptr) uintptr {
+	govLog("IActivationFactory.ActivateInstance 进入")
 	if len(args) < 2 || args[1] == 0 {
 		return hr(ePointer)
 	}
@@ -36,8 +37,10 @@ func activateInstance(args []uintptr) uintptr {
 
 	task, err := newBackgroundTask()
 	if err != nil {
+		govLog("ActivateInstance newBackgroundTask 失败: %v", err)
 		return hr(eFail)
 	}
 	*out = uintptr(task.Ptr())
+	govLog("ActivateInstance 成功返回 IBackgroundTask ptr=0x%x", *out)
 	return 0
 }

@@ -40,21 +40,27 @@ func hr(c int32) uintptr { return uintptr(uint32(c)) }
 
 //export DllGetActivationFactory
 func DllGetActivationFactory(classID uintptr, factoryOut uintptr) int32 {
+	govLog("DllGetActivationFactory 进入 classID=0x%x factoryOut=0x%x", classID, factoryOut)
 	if factoryOut == 0 {
 		return int32(ePointer)
 	}
 	out := (*uintptr)(unsafe.Pointer(factoryOut))
 	*out = 0
 
-	if winrt.HStringToString(syswinrt.HSTRING(classID)) != classBackgroundTask {
+	name := winrt.HStringToString(syswinrt.HSTRING(classID))
+	govLog("DllGetActivationFactory classID=%q", name)
+	if name != classBackgroundTask {
+		govLog("DllGetActivationFactory 类名不匹配 -> REGDB_E_CLASSNOTREG")
 		return int32(eClassNotReg)
 	}
 	factory, err := newActivationFactory()
 	if err != nil {
+		govLog("DllGetActivationFactory newActivationFactory 失败: %v", err)
 		return int32(eFail)
 	}
 	// NewImplementation 初始引用计数为 1，直接交给平台（调用方）持有。
 	*out = uintptr(factory.Ptr())
+	govLog("DllGetActivationFactory 成功返回工厂 ptr=0x%x", *out)
 	return 0
 }
 

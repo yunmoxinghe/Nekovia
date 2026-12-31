@@ -40,19 +40,25 @@ func newVpnPlugin() (*winrt.Implementation, error) {
 // args[0] = IVpnChannel *
 // PoC 阶段只打通激活与回调；拨号（StartWithTrafficFilter + CreateVpnInterfaceId）在 interfaceid.go 之后接入。
 func vpnConnect(args []uintptr) uintptr {
+	govLog("IVpnPlugIn.Connect 进入 channel=0x%x args=%v", args[0], args)
 	if len(args) < 1 || args[0] == 0 {
 		return hr(ePointer)
 	}
+	// PoC：不真正拨号（StartWithTrafficFilter 未接），原样 S_OK 返回，
+	// 由平台按「插件未建隧道」给出结果；先确认回调到达即可。
+	govLog("IVpnPlugIn.Connect 返回 S_OK（PoC 未真正建隧道）")
 	return 0
 }
 
 // args[0] = IVpnChannel *
 func vpnDisconnect(args []uintptr) uintptr {
+	govLog("IVpnPlugIn.Disconnect 进入 channel=0x%x", args[0])
 	return 0
 }
 
 // args[0] = IVpnChannel *, args[1] = IVpnPacketBuffer **（可返回 null）
 func vpnKeepAlive(args []uintptr) uintptr {
+	govLog("IVpnPlugIn.GetKeepAlivePayload 进入 args=%v", args)
 	if len(args) < 2 || args[1] == 0 {
 		return hr(ePointer)
 	}
@@ -67,9 +73,12 @@ func vpnEncapsulate(args []uintptr) uintptr {
 		return hr(ePointer)
 	}
 	packets := (*vpn.IVpnPacketBufferList)(unsafe.Pointer(args[1]))
-	if _, err := packets.Size(); err != nil {
+	size, err := packets.Size()
+	if err != nil {
+		govLog("IVpnPlugIn.Encapsulate: Size() 失败: %v", err)
 		return hr(eFail)
 	}
+	govLog("IVpnPlugIn.Encapsulate 进入 channel=0x%x packets=%d", args[0], size)
 	// PoC：仅验证能够进入 Go 回调并读取包列表长度；下一步把每个 IVpnPacketBuffer.Buffer()
 	// 直喂 gvisor VirtualTun，回包写入 args[2]（IVpnPacketBufferList.Append）。
 	return 0
@@ -77,6 +86,7 @@ func vpnEncapsulate(args []uintptr) uintptr {
 
 // args[0] = channel, args[1] = encapBuffer, args[2] = decapsulatedPackets, args[3] = controlPacketsToSend
 func vpnDecapsulate(args []uintptr) uintptr {
+	govLog("IVpnPlugIn.Decapsulate 进入 args=%v", args)
 	if len(args) < 4 {
 		return hr(ePointer)
 	}

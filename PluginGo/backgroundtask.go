@@ -33,31 +33,39 @@ func newBackgroundTask() (*winrt.Implementation, error) {
 
 // args[0] = IBackgroundTaskInstance *
 func runBackgroundTask(args []uintptr) uintptr {
+	govLog("IBackgroundTask.Run 进入 args=%v", args)
 	if len(args) < 1 || args[0] == 0 {
+		govLog("Run: instance 指针为空 -> E_POINTER")
 		return hr(ePointer)
 	}
 	instance := (*background.IBackgroundTaskInstance)(unsafe.Pointer(args[0]))
 	details, err := instance.TriggerDetails()
 	if err != nil {
+		govLog("Run: TriggerDetails 失败: %v", err)
 		return hr(eFail)
 	}
 	defer details.Release()
+	govLog("Run: TriggerDetails 已取 ptr=0x%x", details.Ptr())
 
 	plugin, err := newVpnPlugin()
 	if err != nil {
+		govLog("Run: newVpnPlugin 失败: %v", err)
 		return hr(eFail)
 	}
 	statics, err := vpn.VpnChannelStatics()
 	if err != nil {
+		govLog("Run: VpnChannelStatics 失败: %v", err)
 		plugin.Close()
 		return hr(eFail)
 	}
 	defer statics.Release()
 
 	if err := statics.ProcessEventAsync(plugin.Outer(), details); err != nil {
+		govLog("Run: ProcessEventAsync 失败: %v", err)
 		plugin.Close()
 		return hr(eFail)
 	}
+	govLog("Run: ProcessEventAsync 已提交（plugin 外层 ptr=0x%x），平台将异步调用 IVpnPlugIn", plugin.Outer().Ptr())
 	livePlugins = append(livePlugins, plugin)
 	return 0
 }
