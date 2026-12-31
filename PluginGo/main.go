@@ -29,10 +29,14 @@ import (
 const (
 	classBackgroundTask = "NekoviaGoWinrt.Vpn.VpnBackgroundTask"
 
-	ePointer     = uintptr(0x80004003) // E_POINTER
-	eFail        = uintptr(0x80004005) // E_FAIL
-	eClassNotReg = uintptr(0x80040154) // REGDB_E_CLASSNOTREG
+	// HRESULT 以负补码常量书写：正十六进制（如 0x80040154）转 int32 会编译期溢出报错。
+	ePointer     int32 = -0x7FFFBFFD // 0x80004003 E_POINTER
+	eFail        int32 = -0x7FFFBFFB // 0x80004005 E_FAIL
+	eClassNotReg int32 = -0x7FFBFEAC // 0x80040154 REGDB_E_CLASSNOTREG
 )
+
+// hr 把 int32 HRESULT 摆成 vtable 方法要返回的 uintptr（零扩展 32 位）。
+func hr(c int32) uintptr { return uintptr(uint32(c)) }
 
 //export DllGetActivationFactory
 func DllGetActivationFactory(classID uintptr, factoryOut uintptr) int32 {

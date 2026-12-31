@@ -29,14 +29,14 @@ func newActivationFactory() (*winrt.Implementation, error) {
 // args[0] = HSTRING className, args[1] = IInspectable **instance（调用方持有新引用）
 func activateInstance(args []uintptr) uintptr {
 	if len(args) < 2 || args[1] == 0 {
-		return ePointer
+		return hr(ePointer)
 	}
 	out := (*uintptr)(unsafe.Pointer(args[1]))
 	*out = 0
 
 	task, err := newBackgroundTask()
 	if err != nil {
-		return eFail
+		return hr(eFail)
 	}
 	*out = uintptr(task.Ptr())
 	return 0

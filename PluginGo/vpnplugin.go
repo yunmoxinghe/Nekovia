@@ -18,7 +18,7 @@ var iidIVpnPlugIn = win32.GUID{
 }
 
 const (
-	eNotImpl = uintptr(0x80004001) // E_NOTIMPL
+	eNotImpl = -0x7FFFBFFF // 0x80004001 E_NOTIMPL
 )
 
 func newVpnPlugin() (*winrt.Implementation, error) {
@@ -41,7 +41,7 @@ func newVpnPlugin() (*winrt.Implementation, error) {
 // PoC 阶段只打通激活与回调；拨号（StartWithTrafficFilter + CreateVpnInterfaceId）在 interfaceid.go 之后接入。
 func vpnConnect(args []uintptr) uintptr {
 	if len(args) < 1 || args[0] == 0 {
-		return ePointer
+		return hr(ePointer)
 	}
 	return 0
 }
@@ -54,7 +54,7 @@ func vpnDisconnect(args []uintptr) uintptr {
 // args[0] = IVpnChannel *, args[1] = IVpnPacketBuffer **（可返回 null）
 func vpnKeepAlive(args []uintptr) uintptr {
 	if len(args) < 2 || args[1] == 0 {
-		return ePointer
+		return hr(ePointer)
 	}
 	*(*uintptr)(unsafe.Pointer(args[1])) = 0
 	return 0
@@ -64,11 +64,11 @@ func vpnKeepAlive(args []uintptr) uintptr {
 // 所有入参均为 borrowed，禁止 Release。
 func vpnEncapsulate(args []uintptr) uintptr {
 	if len(args) < 3 || args[1] == 0 || args[2] == 0 {
-		return ePointer
+		return hr(ePointer)
 	}
 	packets := (*vpn.IVpnPacketBufferList)(unsafe.Pointer(args[1]))
 	if _, err := packets.Size(); err != nil {
-		return eFail
+		return hr(eFail)
 	}
 	// PoC：仅验证能够进入 Go 回调并读取包列表长度；下一步把每个 IVpnPacketBuffer.Buffer()
 	// 直喂 gvisor VirtualTun，回包写入 args[2]（IVpnPacketBufferList.Append）。
@@ -78,7 +78,7 @@ func vpnEncapsulate(args []uintptr) uintptr {
 // args[0] = channel, args[1] = encapBuffer, args[2] = decapsulatedPackets, args[3] = controlPacketsToSend
 func vpnDecapsulate(args []uintptr) uintptr {
 	if len(args) < 4 {
-		return ePointer
+		return hr(ePointer)
 	}
-	return eNotImpl
+	return hr(eNotImpl)
 }

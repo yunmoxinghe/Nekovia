@@ -34,29 +34,29 @@ func newBackgroundTask() (*winrt.Implementation, error) {
 // args[0] = IBackgroundTaskInstance *
 func runBackgroundTask(args []uintptr) uintptr {
 	if len(args) < 1 || args[0] == 0 {
-		return ePointer
+		return hr(ePointer)
 	}
 	instance := (*background.IBackgroundTaskInstance)(unsafe.Pointer(args[0]))
 	details, err := instance.TriggerDetails()
 	if err != nil {
-		return eFail
+		return hr(eFail)
 	}
 	defer details.Release()
 
 	plugin, err := newVpnPlugin()
 	if err != nil {
-		return eFail
+		return hr(eFail)
 	}
 	statics, err := vpn.VpnChannelStatics()
 	if err != nil {
 		plugin.Close()
-		return eFail
+		return hr(eFail)
 	}
 	defer statics.Release()
 
 	if err := statics.ProcessEventAsync(plugin.Outer(), details); err != nil {
 		plugin.Close()
-		return eFail
+		return hr(eFail)
 	}
 	livePlugins = append(livePlugins, plugin)
 	return 0

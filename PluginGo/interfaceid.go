@@ -32,7 +32,8 @@ func createVpnInterfaceID(addressInfo []uint32) (*vpn.IVpnInterfaceId, error) {
 	}
 	defer unknown.Release()
 
-	vtbl := *(**uintptr)(unsafe.Pointer(unknown))
+	// IUnknown 结构体首字段是 vtable 指针；解出后按数组指针索引 slot 6（factory 方法）。
+	vtbl := *(**[8]uintptr)(unsafe.Pointer(unknown))
 	var result uintptr
 	hr, _, _ := syscall.SyscallN(
 		vtbl[6],
