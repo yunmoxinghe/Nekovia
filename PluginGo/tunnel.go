@@ -70,6 +70,7 @@ var (
 )
 
 func connectCore(chRaw unsafe.Pointer) error {
+	step("QI 三接口")
 	// 步 1 · QI 出 IVpnChannel2 / IVpnChannel5（生产 Start/inject 全在这两个接口上）。
 	ch2, err := winrt.QueryInterface[vpn.IVpnChannel2](chRaw, &vpn.IID_IVpnChannel2)
 	if err != nil {
@@ -81,6 +82,7 @@ func connectCore(chRaw unsafe.Pointer) error {
 		return fmt.Errorf("QI IVpnChannel5: %w", err)
 	}
 
+	step("读 profile 配置")
 	// 步 2 · profile 配置（CustomField XML；读不到就用生产默认值）。
 	clientIPv4, mtu, maxFrame := defaultClientIPv4, defaultMtu, defaultMaxFrame
 	if ch1, errQ := winrt.QueryInterface[vpn.IVpnChannel](chRaw, &vpn.IID_IVpnChannel); errQ == nil {
@@ -111,6 +113,7 @@ func connectCore(chRaw unsafe.Pointer) error {
 		maxFrame = mtu + 100
 	}
 
+	step("NewDatagramSocket")
 	// 步 3 · transport：DatagramSocket + UDP ConnectAsync（形式占位，不发包）。
 	sock, err := sockets.NewDatagramSocket()
 	if err != nil {
@@ -119,6 +122,7 @@ func connectCore(chRaw unsafe.Pointer) error {
 		return fmt.Errorf("NewDatagramSocket: %w", err)
 	}
 	defer sock.IDatagramSocket.Release()
+	step("CreateHostName(127.0.0.1)")
 	loopHost, err := networking.CreateHostName("127.0.0.1")
 	if err != nil {
 		ch2.Release()
@@ -126,6 +130,7 @@ func connectCore(chRaw unsafe.Pointer) error {
 		return fmt.Errorf("CreateHostName(127.0.0.1): %w", err)
 	}
 	defer loopHost.Release()
+	step("ConnectAsync")
 	action, err := sock.IDatagramSocket.ConnectAsync(&loopHost.IHostName, "9")
 	if err != nil {
 		govLog("Connect: ConnectAsync 失败（继续）: %v", err)
@@ -136,6 +141,7 @@ func connectCore(chRaw unsafe.Pointer) error {
 		action.Release()
 	}
 
+	step("QI IVpnChannel")
 	// 步 4 · AssociateTransport —— 官方要求排在其他 VPN API 之前。
 	ch1, err := winrt.QueryInterface[vpn.IVpnChannel](chRaw, &vpn.IID_IVpnChannel)
 	if err != nil {
@@ -144,6 +150,7 @@ func connectCore(chRaw unsafe.Pointer) error {
 		return fmt.Errorf("QI IVpnChannel: %w", err)
 	}
 	defer ch1.Release()
+	step("AssociateTransport")
 	sockIns := &sock.IDatagramSocket.IInspectable
 	if err := ch1.AssociateTransport(sockIns, nil); err != nil {
 		return fmt.Errorf("AssociateTransport: %w", err)
@@ -151,11 +158,13 @@ func connectCore(chRaw unsafe.Pointer) error {
 	govLog("Connect: AssociateTransport 完成 sock=0x%x", uintptr(unsafe.Pointer(sockIns)))
 
 	// 步 5 · 路由：include 0.0.0.0/0 + 平台豁免本地链路网段。
+	step("NewVpnRouteAssignment")
 	routes, err := vpn.NewVpnRouteAssignment()
 	if err != nil {
 		return fmt.Errorf("NewVpnRouteAssignment: %w", err)
 	}
 	defer routes.IVpnRouteAssignment.Release()
+	step("CreateVpnRoute(0.0.0.0/0)")
 	defaultHost, err := networking.CreateHostName("0.0.0.0")
 	if err != nil {
 		return fmt.Errorf("CreateHostName(0.0.0.0): %w", err)
@@ -166,15 +175,16 @@ func connectCore(chRaw unsafe.Pointer) error {
 		return fmt.Errorf("CreateVpnRoute(0.0.0.0/0): %w", err)
 	}
 	defer defaultRoute.IVpnRoute.Release()
-	include := vpn.NewIVectorOfVpnRoute([]*vpn.IVpnRoute{&defaultRoute.IVpnRoute})
-	defer include.Release()
-	if err := routes.SetIpv4InclusionRoutes(include); err != nil {
+	include := newRouteVector([]uintptr{uintptr(unsafe.Pointer(&defaultRoute.IVpnRoute))})
+	step("SetIpv4InclusionRoutes")
+	if err := routes.SetIpv4InclusionRoutes((*vpn.IVectorOfVpnRoute)(unsafe.Pointer(include))); err != nil {
 		return fmt.Errorf("SetIpv4InclusionRoutes: %w", err)
 	}
 	if err := routes.SetExcludeLocalSubnets(true); err != nil {
 		govLog("Connect: SetExcludeLocalSubnets 失败（继续）: %v", err)
 	}
 
+	step("NewVpnDomainNameAssignment")
 	// 步 6 · namespaceScope：空 assignment 对象（生产同形态，不是 null）。
 	domains, err := vpn.NewVpnDomainNameAssignment()
 	if err != nil {
@@ -182,6 +192,7 @@ func connectCore(chRaw unsafe.Pointer) error {
 	}
 	defer domains.IVpnDomainNameAssignment.Release()
 
+	step("读 mihomo 配置")
 	// 步 7 · mihomo 配置。
 	cfgBytes, cfgPath, cfgErr := loadMihomoConfig()
 	sess.mu.Lock()
@@ -197,21 +208,23 @@ func connectCore(chRaw unsafe.Pointer) error {
 
 	// 步 8 · StartWithTrafficFilter —— 建 L3 接口。trafficFilter 必须是 null
 	// （生产实测：空对象=默认 deny，null=全部进隧道）。
+	step("CreateHostName(" + clientIPv4 + ")")
 	clientHost, err := networking.CreateHostName(clientIPv4)
 	if err != nil {
 		return fmt.Errorf("CreateHostName(%s): %w", clientIPv4, err)
 	}
 	defer clientHost.Release()
-	ipv4List := vpn.NewIVectorViewOfHostName([]*networking.IHostName{&clientHost.IHostName})
-	defer ipv4List.Release()
+	ipv4List := newHostVectorView([]uintptr{uintptr(unsafe.Pointer(&clientHost.IHostName))})
 
-	if err := ch2.StartWithTrafficFilter(ipv4List, nil, nil,
+	step("StartWithTrafficFilter")
+	if err := ch2.StartWithTrafficFilter((*vpn.IVectorViewOfHostName)(unsafe.Pointer(ipv4List)), nil, nil,
 		&routes.IVpnRouteAssignment, &domains.IVpnDomainNameAssignment,
 		mtu, maxFrame, false, sockIns, nil, nil); err != nil {
 		return fmt.Errorf("StartWithTrafficFilter: %w", err)
 	}
 	govLog("Connect: StartWithTrafficFilter 完成 ip=%s mtu=%d maxFrame=%d L3 接口已建立", clientIPv4, mtu, maxFrame)
 
+	step("bridgeStart")
 	// 步 9 · 启动 mihomo 进程内数据面（同步；Encapsulate 在其返回后才会来）。
 	mmdbDir := govpnLocalStateDir()
 	if err := bridgeStart(cfgBytes, mtu, mmdbDir); err != nil {
@@ -232,6 +245,11 @@ func connectCore(chRaw unsafe.Pointer) error {
 	go pumpLoop(ch5, stop)
 	govLog("Connect: 会话就绪（隧道 + mihomo + 回程泵）")
 	return nil
+}
+
+// step：connectCore 的步进日志（成功路径也落盘，卡死二分用）。
+func step(name string) {
+	govLog("Connect: >>> %s", name)
 }
 
 // ── mihomo 配置与桥 ──────────────────────────────────────────────────────
