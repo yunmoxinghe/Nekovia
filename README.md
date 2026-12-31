@@ -1,6 +1,6 @@
 # Nekovia
 
-Windows UWP Clash 客户端 + 系统 VPN 插件。WinUI 3 前台 + `metacubex/mihomo` 内核（通过 `Tools/mihomo-bridge` cgo 桥编成 `clash_bridge.dll`，P/Invoke 加载到 `Nekovia.exe` 主进程内）。
+Windows UWP Clash 客户端 + 系统 VPN 插件。WinUI 2 前台 + `metacubex/mihomo` 内核（通过 `Tools/mihomo-bridge` cgo 桥编成 `clash_bridge.dll`，P/Invoke 加载到 `Nekovia.exe` 主进程内）。
 
 版本号见 `Nekovia/Package.appxmanifest`。所有调查/设计文档见 `Docs/`（AGENTS.md 硬约束）。
 
