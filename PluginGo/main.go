@@ -1,0 +1,63 @@
+//go:build windows && amd64
+
+// PluginGo: Go 实现 UWP VPN 插件的激活入口 PoC（test/gowinrt 试验分支）。
+//
+// 清单侧把 windows.activatableClass.inProcessServer 的 Path 指向本 DLL，
+// 平台 LoadLibrary 后取 DllGetActivationFactory(classID, &factory)：
+//   - classID == NekoviaGoWinrt.Vpn.VpnBackgroundTask 时返回一个 Go 实现的
+//     IActivationFactory，其 ActivateInstance 产出 Go 实现的 IBackgroundTask；
+//   - IBackgroundTask.Run 调用 VpnChannel.ProcessEventAsync(IVpnPlugIn, triggerDetails)，
+//     其中 IVpnPlugIn 也是 Go 实现；
+//   - 数据面此后可直接在 Go 内读 IVpnPacketBuffer.Buffer()，不经过 C#/P/Invoke。
+//
+// 本分支刻意使用独立包身份（NekoviaGoWinrt.Experiment / CN=NekoviaGoWinrtTest），
+// 与已装 8B8CC4F4.ClashUWP 家族和证书链完全隔离。
+package main
+
+/*
+#include <stdint.h>
+*/
+import "C"
+
+import (
+	"unsafe"
+
+	syswinrt "github.com/deploymenttheory/go-bindings-win32/bindings/win32/system/winrt"
+	"github.com/deploymenttheory/go-bindings-winrt/bindings/runtime/winrt"
+)
+
+const (
+	classBackgroundTask = "NekoviaGoWinrt.Vpn.VpnBackgroundTask"
+
+	ePointer     = uintptr(0x80004003) // E_POINTER
+	eFail        = uintptr(0x80004005) // E_FAIL
+	eClassNotReg = uintptr(0x80040154) // REGDB_E_CLASSNOTREG
+)
+
+//export DllGetActivationFactory
+func DllGetActivationFactory(classID uintptr, factoryOut uintptr) int32 {
+	if factoryOut == 0 {
+		return int32(ePointer)
+	}
+	out := (*uintptr)(unsafe.Pointer(factoryOut))
+	*out = 0
+
+	if winrt.HStringToString(syswinrt.HSTRING(classID)) != classBackgroundTask {
+		return int32(eClassNotReg)
+	}
+	factory, err := newActivationFactory()
+	if err != nil {
+		return int32(eFail)
+	}
+	// NewImplementation 初始引用计数为 1，直接交给平台（调用方）持有。
+	*out = uintptr(factory.Ptr())
+	return 0
+}
+
+//export DllCanUnloadNow
+func DllCanUnloadNow() int32 {
+	// S_FALSE：VPN 插件 DLL 常驻宿主进程，不卸载。
+	return 1
+}
+
+func main() {}

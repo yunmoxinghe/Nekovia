@@ -57,10 +57,19 @@
       CN=A19C62A9-1AA6-44AB-9F57-2DE6C380D9C9（Package.StoreAssociation.xml 的 <Publisher>），
       出完改回。两格一起改、一起改回，runbook 见 Docs/90 §四/§七。
   -->
+  <!--
+    ★★★【test/gowinrt 试验分支身份隔离】本分支使用完全独立的包身份：
+      Name=NekoviaGoWinrt.Experiment / Publisher=CN=NekoviaGoWinrtTest / Version=0.0.1.0，
+      刻意不复用商店预留身份 8B8CC4F4.ClashUWP + CN=A19C62A9-…，也不复用本机
+      Nekovia_TemporaryKey.pfx（csproj 已关闭签名与临时商店证书生成）。
+      ⇒ 与已装正式包不同家族、LocalState / VPN 配置 / 日志 / 证书全隔离，
+        可并排部署、卸载试验包不会碰到正式包的数据。
+      下方关于商店身份的历史注释保留作归档，仅对本分支的 Identity 元素生效。
+  -->
   <Identity
-    Name="8B8CC4F4.ClashUWP"
-    Publisher="CN=A19C62A9-1AA6-44AB-9F57-2DE6C380D9C9"
-    Version="1.0.173.0" />
+    Name="NekoviaGoWinrt.Experiment"
+    Publisher="CN=NekoviaGoWinrtTest"
+    Version="0.0.1.0" />
 
   <mp:PhoneIdentity PhoneProductId="b7cb6863-3d93-494f-a9de-b7af6d2640b5" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
@@ -284,7 +293,7 @@
       <Extensions>
         <Extension Category="windows.backgroundTasks"
           Executable="$targetnametoken$.exe"
-          EntryPoint="Nekovia.Vpn.VpnBackgroundTask">
+          EntryPoint="NekoviaGoWinrt.Vpn.VpnBackgroundTask">
           <BackgroundTasks>
             <uap:Task Type="vpnClient" />
           </BackgroundTasks>
@@ -339,8 +348,9 @@
   <Extensions>
     <Extension Category="windows.activatableClass.inProcessServer">
       <InProcessServer>
-        <Path>Nekovia.dll</Path>
-        <ActivatableClass ActivatableClassId="Nekovia.Vpn.VpnBackgroundTask" ThreadingModel="both" />
+        <!-- test/gowinrt PoC 激活链切换：由 Go c-shared DLL 导出 DllGetActivationFactory -->
+        <Path>nekovia_govpn.dll</Path>
+        <ActivatableClass ActivatableClassId="NekoviaGoWinrt.Vpn.VpnBackgroundTask" ThreadingModel="both" />
       </InProcessServer>
     </Extension>
   </Extensions>

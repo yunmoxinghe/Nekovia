@@ -99,17 +99,20 @@
            否则包内装的是 CoreCLR 构建产物而非 AOT 原生产物。
         2) 开了 IncludePublishItemsOutputGroup 后，Nekovia.exe 入口桩由发布产物
            （ResolvedFileToPublish）正确提供，无需再手工补 apphost。 -->
+    <!-- test/gowinrt 试验分支：不复用商店身份 8B8CC4F4.ClashUWP、不复用本机
+         Nekovia_TemporaryKey.pfx，关闭签名/临时商店证书/自动出包，
+         与已装正式包的证书链和包家族彻底隔离。 -->
     <AppxPackageSigningEnabled>False</AppxPackageSigningEnabled>
     <!-- 让 `msbuild -t:Publish`（走 pubxml 的 RID/SelfContained 出 AOT 产物）之后
          追加生成签名 MSIX。等价 VS「创建应用包」在 Publish 阶段产出包。 -->
-    <PublishAppxPackage>true</PublishAppxPackage>
+    <PublishAppxPackage>false</PublishAppxPackage>
     <!-- ★ AOT 打包关键：BuildTools.MSIX 里 IncludePublishItemsOutputGroup 只在
          GenerateAppxPackageOnBuild=true 时自动置 true；我们走 PublishAppxPackage（Publish
          之后打包）路线它不会自动开，导致包内装的是 CoreCLR 构建产物而非 AOT 原生产物。
          这里显式置 true，让 GetPackagingOutputs 走 __GetPublishItems 收集 AOT 原生文件，
          并触发 WinAppSdkRemoveLinkedFilesFromPayload 剔除托管运行时。 -->
     <IncludePublishItemsOutputGroup>true</IncludePublishItemsOutputGroup>
-    <GenerateTemporaryStoreCertificate>True</GenerateTemporaryStoreCertificate>
+    <GenerateTemporaryStoreCertificate>False</GenerateTemporaryStoreCertificate>
     <GenerateAppInstallerFile>False</GenerateAppInstallerFile>
     <AppxPackageSigningTimestampDigestAlgorithm>SHA256</AppxPackageSigningTimestampDigestAlgorithm>
     <AppxAutoIncrementPackageRevision>True</AppxAutoIncrementPackageRevision>
@@ -246,7 +249,8 @@
         而签名仍用商店一次性证书 ⇒ SignerSign 0x8007000B / APPX1204。
       ★ 不要去掉这个 Condition —— 无条件赋值会让商店档固定失败。
     -->
-    <PackageCertificateKeyFile Condition="'$(UapAppxPackageBuildMode)' == 'SideloadOnly'">Nekovia_TemporaryKey.pfx</PackageCertificateKeyFile>
+    <!-- test/gowinrt：试验分支不引用任何本机 pfx（含当前包身份的 Nekovia_TemporaryKey.pfx）。 -->
+    <!-- <PackageCertificateKeyFile Condition="'$(UapAppxPackageBuildMode)' == 'SideloadOnly'">Nekovia_TemporaryKey.pfx</PackageCertificateKeyFile> -->
   </PropertyGroup>
 
   <!--
@@ -279,6 +283,12 @@
   -->
   <ItemGroup Condition="'$(Platform)' == 'x64'">
     <Content Include="..\Tools\mihomo-bridge\clash_bridge.dll" Link="clash_bridge.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+    <!-- test/gowinrt PoC：Go 实现的 VPN 插件激活模块（由 go-dll.yml 产出），
+         与 C# 前台模块 Nekovia.dll 分离，按清单 inProcessServer Path 加载。 -->
+    <Content Include="..\PluginGo\nekovia_govpn.dll" Link="nekovia_govpn.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>

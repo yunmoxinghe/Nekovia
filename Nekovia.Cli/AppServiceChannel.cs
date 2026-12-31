@@ -50,7 +50,8 @@ internal static class AppServiceChannel
     ///     本工具宣称的"拿过来就会用"这条设计目标从那时起就没成立过，而 <c>Docs/13:93</c>
     ///     那句"主包 Identity Name 是那个 GUID"也从此是<b>历史形态</b>。
     /// </summary>
-    public const string TargetPackageName = "8B8CC4F4.ClashUWP";
+    // test/gowinrt 试验分支：指向独立试验身份，避免 CLI 误连正式包。
+    public const string TargetPackageName = "NekoviaGoWinrt.Experiment";
 
     /// <summary>连接阶段固定超时（秒）：覆盖主应用冷启动，又不放任平台无限挂起。</summary>
     private const int OpenTimeoutSec = 15;

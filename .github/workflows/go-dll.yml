@@ -1,0 +1,126 @@
+name: Go DLL build (test/gowinrt)
+
+# 本机无 Go/gcc 工具链：所有 c-shared DLL 在 GitHub Actions 上编译。
+# 产物只上传 Artifact，绝不提交回仓库，也不触碰商店身份/证书链。
+on:
+  push:
+    branches: [test/gowinrt]
+    paths:
+      - 'Tools/mihomo-bridge/**'
+      - 'PluginGo/**'
+      - '.github/workflows/go-dll.yml'
+  pull_request:
+    paths:
+      - 'Tools/mihomo-bridge/**'
+      - 'PluginGo/**'
+      - '.github/workflows/go-dll.yml'
+  workflow_dispatch:
+  schedule:
+    # 每日一次健康检查：上游 mihomo 依赖或工具链漂移能第一时间发现
+    - cron: '17 20 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  clash-bridge:
+    name: clash_bridge.dll (amd64, c-shared)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: Tools/mihomo-bridge/go.mod
+          cache-dependency-path: Tools/mihomo-bridge/go.sum
+
+      # -buildmode=c-shared 强制启用 cgo；Windows 上需要 MinGW-w64 gcc，
+      # 不能用 MSVC（Go cgo 在 Windows 只认 GCC 风格驱动）。
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc
+
+      - name: Configure MinGW toolchain
+        shell: pwsh
+        run: |
+          $mingw = 'C:\msys64\mingw64\bin'
+          "PATH=$mingw;$env:PATH" >> $env:GITHUB_ENV
+          "CC=$mingw\gcc.exe" >> $env:GITHUB_ENV
+          & "$mingw\gcc.exe" --version
+
+      - name: Build clash_bridge.dll
+        shell: pwsh
+        working-directory: Tools/mihomo-bridge
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: '1'
+        run: go build -trimpath -buildmode=c-shared -o clash_bridge.dll .
+
+      - name: Verify exported ABI header
+        shell: pwsh
+        run: |
+          git diff --exit-code -- Tools/mihomo-bridge/clash_bridge.h
+          Select-String -Path Tools/mihomo-bridge/clash_bridge.h `
+            -Pattern 'clash_bridge_start|clash_bridge_stop|clash_bridge_put_packet|clash_bridge_get_packet|clash_bridge_last_error|clash_bridge_bound_iface'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clash_bridge-amd64
+          path: |
+            Tools/mihomo-bridge/clash_bridge.dll
+            Tools/mihomo-bridge/clash_bridge.h
+          if-no-files-found: error
+
+  govpn-poc:
+    name: nekovia_govpn.dll (Go+WinRT PoC, amd64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: PluginGo/go.mod
+          # 本机无 Go 工具链，PluginGo/go.sum 由本 job 的 go mod tidy 生成
+          cache: false
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc
+
+      - name: Configure MinGW toolchain
+        shell: pwsh
+        run: |
+          $mingw = 'C:\msys64\mingw64\bin'
+          "PATH=$mingw;$env:PATH" >> $env:GITHUB_ENV
+          "CC=$mingw\gcc.exe" >> $env:GITHUB_ENV
+
+      - name: Resolve dependencies and build nekovia_govpn.dll
+        shell: pwsh
+        working-directory: PluginGo
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: '1'
+        run: |
+          go mod tidy
+          go build -trimpath -buildmode=c-shared -o nekovia_govpn.dll .
+
+      - name: Verify activation export
+        shell: pwsh
+        run: |
+          Select-String -Path PluginGo/nekovia_govpn.h `
+            -Pattern 'DllGetActivationFactory|DllCanUnloadNow' -Quiet
+          if (-not $?) { throw 'nekovia_govpn.dll 缺少 DllGetActivationFactory 导出' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nekovia_govpn-amd64
+          path: |
+            PluginGo/nekovia_govpn.dll
+            PluginGo/nekovia_govpn.h
+          if-no-files-found: error
