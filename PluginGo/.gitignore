@@ -1,0 +1,4 @@
+# CI/本机编译产物（由 .github/workflows/go-dll.yml 或本机 go build 产出）
+nekovia_govpn.dll
+nekovia_govpn.h
+nekovia_govpn.pdb
