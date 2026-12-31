@@ -52,6 +52,7 @@ func runBackgroundTask(args []uintptr) uintptr {
 		govLog("Run: newVpnPlugin 失败: %v", err)
 		return hr(eFail)
 	}
+	govLog("Run: newVpnPlugin 完成 plugin 外层 ptr=0x%x", uintptr(unsafe.Pointer(plugin.Outer())))
 	statics, err := vpn.VpnChannelStatics()
 	if err != nil {
 		govLog("Run: VpnChannelStatics 失败: %v", err)
@@ -59,6 +60,7 @@ func runBackgroundTask(args []uintptr) uintptr {
 		return hr(eFail)
 	}
 	defer statics.Release()
+	govLog("Run: VpnChannelStatics 完成")
 
 	if err := statics.ProcessEventAsync(plugin.Outer(), details); err != nil {
 		govLog("Run: ProcessEventAsync 失败: %v", err)
