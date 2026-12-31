@@ -36,12 +36,13 @@ jobs:
 
       # -buildmode=c-shared 强制启用 cgo；Windows 上需要 MinGW-w64 gcc，
       # 不能用 MSVC（Go cgo 在 Windows 只认 GCC 风格驱动）。
-      # 注：msys2/setup-msys2 的安装目录随安装包版本漂移，choco mingw 路径固定。
+      # 注：choco mingw 实际部署到 C:\ProgramData\mingw64\mingw64\bin
+      #（tools\install 只是 7z 解压根，且 runner 不会自动刷新机器 PATH）。
       - name: Install MinGW-w64 gcc (choco)
         shell: pwsh
         run: |
           choco install mingw -y --no-progress
-          $mingw = 'C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin'
+          $mingw = 'C:\ProgramData\mingw64\mingw64\bin'
           "PATH=$mingw;$env:PATH" >> $env:GITHUB_ENV
           "CC=$mingw\gcc.exe" >> $env:GITHUB_ENV
           & "$mingw\gcc.exe" --version
@@ -86,7 +87,7 @@ jobs:
         shell: pwsh
         run: |
           choco install mingw -y --no-progress
-          $mingw = 'C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin'
+          $mingw = 'C:\ProgramData\mingw64\mingw64\bin'
           "PATH=$mingw;$env:PATH" >> $env:GITHUB_ENV
           "CC=$mingw\gcc.exe" >> $env:GITHUB_ENV
           & "$mingw\gcc.exe" --version
