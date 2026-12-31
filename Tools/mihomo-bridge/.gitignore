@@ -14,4 +14,4 @@ clash_bridge.pdb
 Country.mmdb
 
 # 编译日志
-build.log
+build.log*.dat
